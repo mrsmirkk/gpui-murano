@@ -1,0 +1,113 @@
+# Throwaway: does a blurred window blur under a current KWin on Wayland?
+name: Probe
+on:
+  push:
+    branches: ['probe/**']
+permissions:
+  contents: read
+concurrency:
+  group: probe-${{ github.ref }}
+  cancel-in-progress: true
+jobs:
+  kwin:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 40
+    steps:
+      - uses: actions/checkout@93cb6efe18208431cddfb8368fd83d5badbf9bfd # v5.0.1
+        with:
+          persist-credentials: false
+      - uses: ./.github/actions/ci-setup
+      - uses: ./.github/actions/linux-deps
+      - name: Build the example, which starts blurred
+        run: |
+          mkdir -p out
+          python3 - <<'PY'
+          import re
+          path = "crates/gpui/examples/glass.rs"; text = open(path).read()
+          old = "background: WindowBackgroundAppearance::Opaque,"
+          assert text.count(old) == 1
+          text = text.replace(old, "background: start,")
+          text, count = re.subn(r"\|(_|window), cx\| \{(\s+)cx\.new\(", r'|window, cx| {\2let start = match std::env::var("GLASS_WINDOW").as_deref() { Ok("blurred") => WindowBackgroundAppearance::Blurred, Ok("transparent") => WindowBackgroundAppearance::Transparent, _ => WindowBackgroundAppearance::Opaque };\2window.set_background_appearance(start);\2cx.new(', text)
+          assert count == 1, count
+          assert text.count("fn main() {") == 1
+          text = text.replace("fn main() {", '''struct Print;
+          impl log::Log for Print {
+              fn enabled(&self, _: &log::Metadata) -> bool { true }
+              fn log(&self, record: &log::Record) { eprintln!("{} {}: {}", record.level(), record.target(), record.args()); }
+              fn flush(&self) {}
+          }
+          fn main() {
+              log::set_logger(&Print).unwrap();
+              log::set_max_level(log::LevelFilter::Debug);''')
+          open(path, "w").write(text)
+          PY
+          cargo build --locked -p gpui --example glass
+      - name: Add a software graphics device
+        run: |
+          sudo modprobe vgem || { sudo apt-get install -y --no-install-recommends "linux-modules-extra-$(uname -r)" && sudo modprobe vgem; } || true
+          ls -l /dev/dri || true
+      - name: Show it under KWin
+        run: |
+          cat > show.sh <<'SH'
+          set -x
+          if command -v pacman > /dev/null; then
+            pacman -Syu --noconfirm --needed kwin dbus mesa gdb swaybg wayland-utils imagemagick python-dbus python-gobject ttf-dejavu libxkbcommon libxkbcommon-x11 fontconfig vulkan-swrast vulkan-icd-loader vulkan-tools alsa-lib openssl zstd > /out/pacman.log 2>&1 || { tail -20 /out/pacman.log; exit 1; }
+            pacman -Q kwin mesa
+          else
+            dnf install -y --setopt=install_weak_deps=False kwin kwin-wayland dbus-x11 mesa-dri-drivers mesa-libEGL mesa-libgbm mesa-vulkan-drivers vulkan-tools vulkan-loader swaybg wayland-utils ImageMagick python3-dbus dejavu-sans-fonts libxkbcommon libxkbcommon-x11 fontconfig alsa-lib openssl-libs libzstd libcap gdb procps-ng util-linux > /out/dnf.log 2>&1 || { tail -20 /out/dnf.log; exit 1; }
+            rpm -q kwin mesa-vulkan-drivers
+          fi
+          setcap -r /usr/bin/kwin_wayland || true
+          export XDG_RUNTIME_DIR=/tmp/run XDG_CONFIG_HOME=/tmp/config LIBGL_ALWAYS_SOFTWARE=1 KWIN_COMPOSE=O2 KWIN_SCREENSHOT_NO_PERMISSION_CHECKS=1 KWIN_WAYLAND_NO_PERMISSION_CHECKS=1
+          mkdir -p $XDG_RUNTIME_DIR $XDG_CONFIG_HOME; chmod 700 $XDG_RUNTIME_DIR
+          printf '[Plugins]\nblurEnabled=true\n' > $XDG_CONFIG_HOME/kwinrc
+          eval "$(dbus-launch --sh-syntax)" 
+          kwin_wayland --virtual --width 1280 --height 900 --socket wayland-test --no-lockscreen > /out/kwin.log 2>&1 &
+          sleep 8; kill -0 $! || { cat /out/kwin.log; exit 1; }; export WAYLAND_DISPLAY=wayland-test
+          wayland-info > /out/globals.txt; grep -iE 'blur|background_effect' /out/globals.txt || echo 'no blur global'
+          magick -size 160x112 pattern:checkerboard -scale 800% /tmp/behind.png
+          swaybg -i /tmp/behind.png -m fill > /out/swaybg.log 2>&1 &
+          sleep 2
+          dbus-send --session --print-reply --dest=org.kde.KWin /KWin org.kde.KWin.supportInformation > /out/kwin-support.txt
+          grep -iE 'compositing type|opengl renderer|^blur' /out/kwin-support.txt
+          cat > /tmp/shot.py <<'PY'
+          import dbus, os, sys
+          from dbus.types import UnixFd
+          read, write = os.pipe()
+          bus = dbus.SessionBus(); shot = dbus.Interface(bus.get_object("org.kde.KWin", "/org/kde/KWin/ScreenShot2"), "org.kde.KWin.ScreenShot2")
+          import threading
+          data = bytearray()
+          def drain():
+              while chunk := os.read(read, 1 << 20): data.extend(chunk)
+          thread = threading.Thread(target=drain); thread.start()
+          info = shot.CaptureWorkspace(dbus.Dictionary({}, signature="sv"), UnixFd(write)); os.close(write); thread.join()
+          print(dict(info)); open("/tmp/raw", "wb").write(data)
+          w, h, stride = int(info["width"]), int(info["height"]), int(info["stride"])
+          os.system(f"magick -size {stride // 4}x{h} -depth 8 bgra:/tmp/raw -crop {w}x{h}+0+0 -alpha off {sys.argv[1]}")
+          PY
+          ls -l /usr/share/vulkan/icd.d /dev/dri; ldd /work/target/debug/examples/glass | grep 'not found'
+          vulkaninfo --summary 2>&1 | grep -E 'deviceName|driverName|ERROR' || true
+          export VK_LOADER_DEBUG=error
+          vulkaninfo --summary > /out/vulkaninfo.txt 2>&1; echo "vulkaninfo exited with $?"; tail -15 /out/vulkaninfo.txt
+          # Graphics devices that nothing draws with, such as vgem, may confuse the drivers of the example.
+          hide() { unshare -m sh -c 'mount -t tmpfs tmpfs /dev/dri; exec "$@"' sh "$@"; }
+          hide vulkaninfo --summary > /out/vulkaninfo-hidden.txt 2>&1; echo "vulkaninfo without devices exited with $?"; tail -15 /out/vulkaninfo-hidden.txt
+          for devices in shown hidden; do
+            for mode in transparent blurred; do
+              export GLASS_WINDOW=$mode
+              if [ $devices = shown ]; then /work/target/debug/examples/glass > /out/$devices-$mode.log 2>&1 & else hide /work/target/debug/examples/glass > /out/$devices-$mode.log 2>&1 & fi
+              sleep 8; python3 /tmp/shot.py /out/$devices-$mode.png > /dev/null; pkill -x glass || { echo "$devices $mode: no example"; tail -3 /out/$devices-$mode.log; }; sleep 1
+            done
+          done
+          gdb -batch -ex run -ex bt /work/target/debug/examples/glass > /out/gdb.txt 2>&1 & sleep 15; pkill -x glass; sleep 2; grep -E '^#' /out/gdb.txt | head -15
+          ls -l /out/*.png
+          SH
+          run() { mkdir -p "out/$1"; sudo docker run --rm --privileged -v /dev/dri:/dev/dri -v "$PWD:/work:ro" -v "$PWD/out/$1:/out" "$2" bash /work/show.sh > "out/$1/show.log" 2>&1; }
+          run arch archlinux:latest & arch=$!
+          run fedora fedora:43 & fedora=$!
+          wait $arch || failed=arch; wait $fedora || failed="${failed:-} fedora"
+          for i in arch fedora; do echo "=== $i"; tail -80 "out/$i/show.log"; done
+          [ "${failed:-}" != "arch fedora" ]
+      - uses: actions/upload-artifact@043fb46d1a93c77aae656e7c1c64a875d1fc6a0a # v7.0.1
+        if: ${{ !cancelled() }}
+        with: { name: kwin, retention-days: 7, path: out/ }
