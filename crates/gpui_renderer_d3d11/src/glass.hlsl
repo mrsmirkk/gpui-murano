@@ -1,14 +1,18 @@
-// Glass: blurs, bends and tints what is drawn beneath it. One draw covers the shadow, the lens,
-// the face, the edge and the glow.
+// Glass: blurs, bends and tints what is drawn beneath it.
+//
+// Glass that doesn't overlap is drawn from one copy of the frame, but its shadows can overlap. So
+// the shadows of all of it are blended over the frame first. Then each glass, which is the lens,
+// the face, the edge and the glow, replaces what it covers. It isn't blended over that because it
+// has already read it, which keeps transparent windows transparent beneath the glass. Its edge
+// and opacity need two draws: `glass_cutout_fragment` takes away as much of the frame as the glass
+// covers, and `glass_fragment` adds the glass.
 //
 // The way the lens and the light are computed is a port of rust-glass 0.4.0, Copyright (c) 2026
 // Mohammad Amara, used under the MIT license (see LICENSE-rust-glass-MIT).
 //
 // This is `glass.wgsl` of gpui_renderer_wgpu written in HLSL. Change the two alike.
 //
-// All colors read from and written to the frame are premultiplied by their alpha. Glass replaces
-// what it covers instead of blending over it, because it has already read it. That keeps
-// transparent windows transparent beneath the glass.
+// All colors read from and written to the frame are premultiplied by their alpha.
 
 // Matches `gpui::GlassInstance`.
 cbuffer Glass: register(b0) {
@@ -64,12 +68,27 @@ SamplerState s_glass: register(s0);
 
 static const float GLASS_MAX_LEVEL = 7.0;
 
-float4 glass_vertex(uint vertex_id: SV_VertexID): SV_Position {
-    float2 low = max(glass_bounds.xy, glass_clip.xy);
-    float2 high = max(min(glass_bounds.zw, glass_clip.zw), low);
+// A rectangle with these left, top, right and bottom edges, as far as it isn't clipped.
+float4 glass_rectangle(uint vertex_id, float4 edges) {
+    float2 low = max(edges.xy, glass_clip.xy);
+    float2 high = max(min(edges.zw, glass_clip.zw), low);
     float2 unit_vertex = float2(float(vertex_id & 1u), 0.5 * float(vertex_id & 2u));
     float2 position = lerp(low, high, unit_vertex) / glass_viewport_size;
     return float4(position.x * 2.0 - 1.0, 1.0 - position.y * 2.0, 0.0, 1.0);
+}
+
+float4 glass_shadow_vertex(uint vertex_id: SV_VertexID): SV_Position {
+    return glass_rectangle(vertex_id, glass_bounds);
+}
+
+float4 glass_vertex(uint vertex_id: SV_VertexID): SV_Position {
+    // One pixel is for the antialiased edge.
+    float2 reach = glass_half_size + 1.0;
+    return glass_rectangle(vertex_id, float4(glass_center - reach, glass_center + reach));
+}
+
+float4 glass_cutout_vertex(uint vertex_id: SV_VertexID): SV_Position {
+    return glass_vertex(vertex_id);
 }
 
 // Signed distance and outward normal of a rounded rectangle whose corners are superellipses.
@@ -315,28 +334,50 @@ float4 glass_body(float2 p, float d, float2 n, float half_min) {
     return c;
 }
 
+// How much of a pixel at this distance from the outline is glass.
+float glass_coverage(float d) {
+    return (1.0 - smoothstep(-0.72, 0.72, d)) * glass_opacity;
+}
+
+float2 glass_normal(float3 field) {
+    return field.yz / max(length(field.yz), 1e-4);
+}
+
+// Blended over the frame.
+float4 glass_shadow_fragment(float4 position: SV_Position): SV_Target {
+    float2 p = position.xy;
+    float3 field = glass_shape(p - glass_center);
+    float coverage = glass_coverage(field.x);
+    // The part of the pixel that isn't glass is in the shadow. The glass is drawn over that and
+    // hides as much as it covers, which this makes up for.
+    float strength = (glass_opacity - coverage) / max(1.0 - coverage, 1e-3);
+    float4 shadow = 0.0;
+    [branch] if (strength > 0.0) {
+        float half_min = min(glass_half_size.x, glass_half_size.y);
+        shadow = glass_shadow(p, field.x, glass_normal(field), half_min) * strength;
+    }
+    return shadow;
+}
+
+// Multiplies the frame by one minus the alpha of this.
+float4 glass_cutout_fragment(float4 position: SV_Position): SV_Target {
+    return glass_coverage(glass_shape(position.xy - glass_center).x).xxxx;
+}
+
+// Added to the frame.
 float4 glass_fragment(float4 position: SV_Position): SV_Target {
     float2 p = position.xy;
     float3 field = glass_shape(p - glass_center);
-    float d = field.x;
-    float2 n = field.yz / max(length(field.yz), 1e-4);
-    float half_min = min(glass_half_size.x, glass_half_size.y);
-    float coverage = 1.0 - smoothstep(-0.72, 0.72, d);
-
-    float4 behind = glass_tap(p, 0.0);
-    float4 result = behind;
-    [branch] if (coverage < 1.0 && glass_shadow_strength > 0.001) {
-        float4 shadow = glass_shadow(p, d, n, half_min);
-        result = shadow + behind * (1.0 - shadow.a);
-    }
+    float coverage = glass_coverage(field.x);
+    float4 body = 0.0;
     [branch] if (coverage > 0.0) {
-        float4 body = glass_body(p, d, n, half_min);
+        float half_min = min(glass_half_size.x, glass_half_size.y);
+        body = glass_body(p, field.x, glass_normal(field), half_min);
         // Most windows have 8 bits per channel: a little noise hides the steps in smooth areas.
         float noise = frac(52.9829189 * frac(dot(p, float2(0.06711056, 0.00583715)))) - 0.5;
         body.rgb = clamp(body.rgb + noise / 255.0, 0.0, body.a);
-        result = lerp(result, body, coverage);
     }
-    return lerp(behind, result, glass_opacity);
+    return body * coverage;
 }
 
 // One step of the blur: draws a level from the one above it with a binomial filter.

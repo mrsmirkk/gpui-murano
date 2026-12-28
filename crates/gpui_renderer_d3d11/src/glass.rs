@@ -13,20 +13,21 @@ use windows::Win32::Graphics::{
         D3D11_SRV_DIMENSION_TEXTURE2D,
     },
     Direct3D11::{
-        D3D11_BIND_RENDER_TARGET, D3D11_BIND_SHADER_RESOURCE, D3D11_BOX,
-        D3D11_RENDER_TARGET_VIEW_DESC, D3D11_RENDER_TARGET_VIEW_DESC_0,
-        D3D11_RTV_DIMENSION_TEXTURE2D, D3D11_SHADER_RESOURCE_VIEW_DESC,
-        D3D11_SHADER_RESOURCE_VIEW_DESC_0, D3D11_TEX2D_RTV, D3D11_TEX2D_SRV, D3D11_TEXTURE2D_DESC,
-        D3D11_USAGE_DEFAULT, D3D11_VIEWPORT, ID3D11BlendState, ID3D11Buffer, ID3D11Device,
-        ID3D11DeviceContext, ID3D11PixelShader, ID3D11RenderTargetView, ID3D11SamplerState,
-        ID3D11ShaderResourceView, ID3D11Texture2D, ID3D11VertexShader,
+        D3D11_BIND_RENDER_TARGET, D3D11_BIND_SHADER_RESOURCE, D3D11_BLEND_INV_SRC_ALPHA,
+        D3D11_BLEND_ONE, D3D11_BLEND_ZERO, D3D11_BOX, D3D11_RENDER_TARGET_VIEW_DESC,
+        D3D11_RENDER_TARGET_VIEW_DESC_0, D3D11_RTV_DIMENSION_TEXTURE2D,
+        D3D11_SHADER_RESOURCE_VIEW_DESC, D3D11_SHADER_RESOURCE_VIEW_DESC_0, D3D11_TEX2D_RTV,
+        D3D11_TEX2D_SRV, D3D11_TEXTURE2D_DESC, D3D11_USAGE_DEFAULT, D3D11_VIEWPORT,
+        ID3D11BlendState, ID3D11Buffer, ID3D11Device, ID3D11DeviceContext, ID3D11PixelShader,
+        ID3D11RenderTargetView, ID3D11SamplerState, ID3D11ShaderResourceView, ID3D11Texture2D,
+        ID3D11VertexShader,
     },
     Dxgi::Common::{DXGI_FORMAT, DXGI_FORMAT_R16G16B16A16_FLOAT, DXGI_SAMPLE_DESC},
 };
 
 use crate::directx_renderer::{
     RENDER_TARGET_FORMAT, create_constant_buffer, create_fragment_shader,
-    create_opaque_blend_state, create_vertex_shader,
+    create_opaque_blend_state, create_sum_blend_state, create_vertex_shader,
     shader_resources::{ShaderModule, ShaderStage, shader_bytes},
     update_buffer,
 };
@@ -41,15 +42,44 @@ struct BlurParams {
 }
 
 pub(crate) struct GlassPipeline {
-    vertex: ID3D11VertexShader,
-    fragment: ID3D11PixelShader,
-    blur_vertex: ID3D11VertexShader,
-    blur_fragment: ID3D11PixelShader,
-    blend_state: ID3D11BlendState,
+    shadow: Pass,
+    cutout: Pass,
+    glass: Pass,
+    blur: Pass,
     instance_buffer: Option<ID3D11Buffer>,
     blur_buffer: Option<ID3D11Buffer>,
     /// Exists only while there is glass to draw.
     backdrop: Option<Backdrop>,
+}
+
+/// How to draw one part of glass, or a level of the blur.
+struct Pass {
+    vertex: ID3D11VertexShader,
+    fragment: ID3D11PixelShader,
+    blend_state: ID3D11BlendState,
+}
+
+impl Pass {
+    fn new(
+        device: &ID3D11Device,
+        module: ShaderModule,
+        blend_state: ID3D11BlendState,
+    ) -> Result<Self> {
+        Ok(Self {
+            vertex: create_vertex_shader(device, shader_bytes(module, ShaderStage::Vertex)?)?,
+            fragment: create_fragment_shader(device, shader_bytes(module, ShaderStage::Fragment)?)?,
+            blend_state,
+        })
+    }
+
+    fn bind(&self, context: &ID3D11DeviceContext) {
+        // SAFETY: All objects belong to the device of `context`, which keeps them alive.
+        unsafe {
+            context.VSSetShader(&self.vertex, None);
+            context.PSSetShader(&self.fragment, None);
+            context.OMSetBlendState(&self.blend_state, None, 0xFFFFFFFF);
+        }
+    }
 }
 
 /// What glass is drawn into.
@@ -75,17 +105,28 @@ struct BlurLevel {
 
 impl GlassPipeline {
     pub(crate) fn new(device: &ID3D11Device) -> Result<Self> {
-        let vertex =
-            |module| create_vertex_shader(device, shader_bytes(module, ShaderStage::Vertex)?);
-        let fragment =
-            |module| create_fragment_shader(device, shader_bytes(module, ShaderStage::Fragment)?);
+        let sum = |source, destination| create_sum_blend_state(device, source, destination);
         Ok(Self {
-            vertex: vertex(ShaderModule::Glass)?,
-            fragment: fragment(ShaderModule::Glass)?,
-            blur_vertex: vertex(ShaderModule::GlassBlur)?,
-            blur_fragment: fragment(ShaderModule::GlassBlur)?,
-            // Glass reads what it covers, so it replaces it.
-            blend_state: create_opaque_blend_state(device)?,
+            shadow: Pass::new(
+                device,
+                ShaderModule::GlassShadow,
+                sum(D3D11_BLEND_ONE, D3D11_BLEND_INV_SRC_ALPHA)?,
+            )?,
+            cutout: Pass::new(
+                device,
+                ShaderModule::GlassCutout,
+                sum(D3D11_BLEND_ZERO, D3D11_BLEND_INV_SRC_ALPHA)?,
+            )?,
+            glass: Pass::new(
+                device,
+                ShaderModule::Glass,
+                sum(D3D11_BLEND_ONE, D3D11_BLEND_ONE)?,
+            )?,
+            blur: Pass::new(
+                device,
+                ShaderModule::GlassBlur,
+                create_opaque_blend_state(device)?,
+            )?,
             instance_buffer: create_constant_buffer::<GlassInstance>(device)?,
             blur_buffer: create_constant_buffer::<BlurParams>(device)?,
             backdrop: None,
@@ -125,11 +166,8 @@ impl GlassPipeline {
             .as_ref()
             .context("missing glass buffer")?;
 
-        // SAFETY: All objects belong to the device of `context`, which copies the slices.
-        unsafe {
-            context.OMSetBlendState(&self.blend_state, None, 0xFFFFFFFF);
-            context.PSSetSamplers(0, Some(slice::from_ref(sampler)));
-        }
+        // SAFETY: The sampler belongs to the device of `context`, which copies the slice.
+        unsafe { context.PSSetSamplers(0, Some(slice::from_ref(sampler))) };
         self.blur(context, backdrop, target.texture, glasses)?;
 
         // SAFETY: As above. Without a depth buffer the depth test always passes: glass is over
@@ -138,8 +176,6 @@ impl GlassPipeline {
             context.OMSetRenderTargets(Some(slice::from_ref(target.view)), None);
             context.RSSetViewports(Some(slice::from_ref(target.viewport)));
             context.IASetPrimitiveTopology(D3D_PRIMITIVE_TOPOLOGY_TRIANGLESTRIP);
-            context.VSSetShader(&self.vertex, None);
-            context.PSSetShader(&self.fragment, None);
             context.VSSetConstantBuffers(0, Some(slice::from_ref(&self.instance_buffer)));
             context.PSSetConstantBuffers(0, Some(slice::from_ref(&self.instance_buffer)));
             context.PSSetShaderResources(
@@ -147,10 +183,20 @@ impl GlassPipeline {
                 Some(&[backdrop.scene_view.clone(), backdrop.blurred_view.clone()]),
             );
         }
+        // SAFETY: The vertex shaders need no buffers other than the bound ones.
+        let draw = || unsafe { context.Draw(4, 0) };
+        // The shadow of one glass can reach another, so all of them are drawn first.
+        self.shadow.bind(context);
+        for glass in glasses.iter().filter(|glass| glass.has_shadow()) {
+            update_buffer(context, instance_buffer, &[GlassInstance::new(glass, size)])?;
+            draw();
+        }
         for glass in glasses {
             update_buffer(context, instance_buffer, &[GlassInstance::new(glass, size)])?;
-            // SAFETY: The vertex shader needs no buffers other than the bound ones.
-            unsafe { context.Draw(4, 0) };
+            for pass in [&self.cutout, &self.glass] {
+                pass.bind(context);
+                draw();
+            }
         }
         // SAFETY: Unbinds the textures, which are written before the next glass.
         unsafe { context.PSSetShaderResources(0, Some(&[None, None])) };
@@ -173,6 +219,7 @@ impl GlassPipeline {
         let padded = glass_padded_size(backdrop.size);
         let GlassCapture { areas, levels } = glass_capture(glasses, backdrop.size);
 
+        self.blur.bind(context);
         // SAFETY: The areas lie within the textures, which belong to the device of `context` and
         // aren't bound as render targets and shader resources at once.
         unsafe {
@@ -197,8 +244,6 @@ impl GlassPipeline {
                 );
             }
             context.IASetPrimitiveTopology(D3D_PRIMITIVE_TOPOLOGY_TRIANGLELIST);
-            context.VSSetShader(&self.blur_vertex, None);
-            context.PSSetShader(&self.blur_fragment, None);
             context.PSSetConstantBuffers(1, Some(slice::from_ref(&self.blur_buffer)));
         }
 

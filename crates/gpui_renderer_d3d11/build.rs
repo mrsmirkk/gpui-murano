@@ -6,7 +6,7 @@ use std::{
 };
 
 /// Pairs of (module, source file).
-const SHADER_MODULES: [(&str, &str); 10] = [
+const SHADER_MODULES: [(&str, &str); 12] = [
     ("quad", "shaders.hlsl"),
     ("opaque_quad", "shaders.hlsl"),
     ("shadow", "shaders.hlsl"),
@@ -15,6 +15,8 @@ const SHADER_MODULES: [(&str, &str); 10] = [
     ("monochrome_sprite", "shaders.hlsl"),
     ("subpixel_sprite", "shaders.hlsl"),
     ("polychrome_sprite", "shaders.hlsl"),
+    ("glass_shadow", "glass.hlsl"),
+    ("glass_cutout", "glass.hlsl"),
     ("glass", "glass.hlsl"),
     ("glass_blur", "glass.hlsl"),
 ];

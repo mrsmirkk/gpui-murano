@@ -2,15 +2,16 @@
 #![cfg_attr(windows, allow(dead_code))]
 
 mod bounds_tree;
+mod draw_orders;
 
-use bounds_tree::BoundsTree;
+use draw_orders::DrawOrders;
 use schemars::JsonSchema;
 use serde::{Deserialize, Serialize};
 
 use crate::{
     AtlasTextureId, AtlasTile, Background, Bounds, Corners, Edges, GlassParams, Hsla, Path,
-    PathCurve, PathTile, Pixels, Point, ScaledPixels, TimedTransformation, TransformationMatrix,
-    path::PathTiles,
+    PathCurve, PathTile, Pixels, Point, ScaledPixels, Size, TimedTransformation,
+    TransformationMatrix, path::PathTiles,
 };
 use smallvec::SmallVec;
 use std::{
@@ -82,7 +83,7 @@ struct Layer {
 pub struct Scene {
     /// Transient buffer holding primitives only while nested layers are open.
     layer_primitives: Vec<Primitive>,
-    primitive_bounds: BoundsTree,
+    draw_orders: DrawOrders,
     layer_stack: Vec<usize>,
     layers: VecDeque<Layer>,
     /// First-seen `(NativeViewId, HitboxId)` pairs in exact paint order, used by
@@ -108,7 +109,7 @@ impl Scene {
     pub fn clear(&mut self) {
         self.layer_primitives.clear();
         self.native_view_paint_order.clear();
-        self.primitive_bounds.clear();
+        self.draw_orders.clear();
         self.layer_stack.clear();
         self.layers.clear();
         self.paths.clear();
@@ -196,9 +197,9 @@ impl Scene {
             self.insert_split_layer(layer, layer_primitives);
             return;
         }
-        let order =
-            self.primitive_bounds
-                .insert(layer.bounds, layer.max_kind, layer.max_shared_kind);
+        let order = self
+            .draw_orders
+            .insert(layer.bounds, layer.max_kind, layer.max_shared_kind);
         for range in layer.primitives {
             for primitive in &layer_primitives[range] {
                 self.push_primitive(primitive, order);
@@ -220,7 +221,7 @@ impl Scene {
             if primitive.kind().splits_layers() {
                 self.insert_layer_part(&part);
                 part.clear();
-                self.insert_layer_part(&[primitive]);
+                self.insert_alone(primitive, primitive.clipped_bounds());
             } else {
                 part.push(primitive);
             }
@@ -241,12 +242,33 @@ impl Scene {
             max_kind = max_kind.max(kind);
             max_shared_kind = max_shared_kind.min(kind.max_shared_kind());
         }
-        let order = self
-            .primitive_bounds
-            .insert(bounds, max_kind, max_shared_kind);
+        let order = self.draw_orders.insert(bounds, max_kind, max_shared_kind);
         for primitive in primitives {
             self.push_primitive(primitive, order);
         }
+    }
+
+    /// Inserts a primitive that isn't drawn as one with others of its layer.
+    fn insert_alone(&mut self, primitive: &Primitive, clipped_bounds: Bounds<ScaledPixels>) {
+        let order = match primitive {
+            Primitive::Glass(glass) => self
+                .draw_orders
+                .insert_glass(glass.visible_shape(), clipped_bounds),
+            Primitive::Shadow(_)
+            | Primitive::Quad(_)
+            | Primitive::Path(_)
+            | Primitive::Underline(_)
+            | Primitive::MonochromeSprite(_)
+            | Primitive::SubpixelSprite(_)
+            | Primitive::PolychromeSprite(_)
+            | Primitive::Surface(_)
+            | Primitive::NativeView(_) => {
+                let kind = primitive.kind();
+                self.draw_orders
+                    .insert(clipped_bounds, kind, kind.max_shared_kind())
+            }
+        };
+        self.push_primitive(primitive, order);
     }
 
     pub fn insert_primitive(&mut self, primitive: impl Into<Primitive>) {
@@ -283,10 +305,7 @@ impl Scene {
                 _ => layer.primitives.push(index..index + 1),
             }
         } else {
-            let order = self
-                .primitive_bounds
-                .insert(clipped_bounds, kind, kind.max_shared_kind());
-            self.push_primitive(&primitive, order);
+            self.insert_alone(&primitive, clipped_bounds);
         }
         true
     }
@@ -350,7 +369,7 @@ impl Scene {
                     let body_len = header.len as usize;
                     if self.layer_stack.is_empty() {
                         if body_len > 0 {
-                            let order = self.primitive_bounds.insert(
+                            let order = self.draw_orders.insert(
                                 header.bounds,
                                 header.max_kind,
                                 header.max_shared_kind,
@@ -1010,7 +1029,8 @@ impl<'a> Iterator for BatchIterator<'a> {
             }
             PrimitiveKind::Glass => {
                 // Glass of a higher order can lie over this glass and has to show it, so only
-                // glass of the same order is drawn at once.
+                // glass of the same order is drawn at once: the shapes don't overlap, but the
+                // shadows can.
                 let glasses_start = self.glasses_start;
                 let mut glasses_end = glasses_start + 1;
                 self.glasses_iter.next();
@@ -1320,6 +1340,30 @@ pub struct PaintGlass {
     pub content_mask: ContentMask<ScaledPixels>,
     /// Boxed to keep [`Primitive`] small.
     pub params: Box<GlassParams>,
+}
+
+impl PaintGlass {
+    /// The part of the glass itself that isn't clipped, without its shadow.
+    fn visible_shape(&self) -> Bounds<ScaledPixels> {
+        let [center_x, center_y] = self.params.center;
+        let [half_width, half_height] = self.params.half_size;
+        let shape = Bounds {
+            origin: Point {
+                x: ScaledPixels(center_x - half_width),
+                y: ScaledPixels(center_y - half_height),
+            },
+            size: Size {
+                width: ScaledPixels(half_width * 2.),
+                height: ScaledPixels(half_height * 2.),
+            },
+        };
+        shape.intersect(&self.content_mask.bounds)
+    }
+
+    /// Whether renderers have a shadow to draw beneath the glass.
+    pub fn has_shadow(&self) -> bool {
+        self.params.shadow > 0.001
+    }
 }
 
 impl From<PaintGlass> for Primitive {

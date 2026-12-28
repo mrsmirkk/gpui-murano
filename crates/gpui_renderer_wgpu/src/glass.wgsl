@@ -1,5 +1,11 @@
-// Glass: blurs, bends and tints what is drawn beneath it. One draw covers the shadow, the lens,
-// the face, the edge and the glow.
+// Glass: blurs, bends and tints what is drawn beneath it.
+//
+// Glass that doesn't overlap is drawn from one copy of the frame, but its shadows can overlap. So
+// the shadows of all of it are blended over the frame first. Then each glass, which is the lens,
+// the face, the edge and the glow, replaces what it covers. It isn't blended over that because it
+// has already read it, which keeps transparent windows transparent beneath the glass. Its edge
+// and opacity need two draws: `fs_glass_cutout` takes away as much of the frame as the glass
+// covers, and `fs_glass` adds the glass.
 //
 // The way the lens and the light are computed is a port of rust-glass 0.4.0, Copyright (c) 2026
 // Mohammad Amara, used under the MIT license (see LICENSE-rust-glass-MIT).
@@ -8,9 +14,7 @@
 // `UPDATE_GLASS_METAL=1 cargo test -p gpui_renderer_wgpu glass_metal`. `glass.hlsl` of
 // gpui_renderer_d3d11 is written by hand and has to be changed alike.
 //
-// All colors read from and written to the frame are premultiplied by their alpha. Glass replaces
-// what it covers instead of blending over it, because it has already read it. That keeps
-// transparent windows transparent beneath the glass.
+// All colors read from and written to the frame are premultiplied by their alpha.
 
 // Matches `gpui::GlassInstance`.
 struct GlassInstance {
@@ -71,15 +75,27 @@ struct GlassVarying {
     @builtin(position) position: vec4<f32>,
 }
 
-@vertex
-fn vs_glass(@builtin(vertex_index) vertex_id: u32) -> GlassVarying {
-    let low = max(glass.bounds.xy, glass.clip.xy);
-    let high = max(min(glass.bounds.zw, glass.clip.zw), low);
+// A rectangle with these left, top, right and bottom edges, as far as it isn't clipped.
+fn glass_rectangle(vertex_id: u32, edges: vec4<f32>) -> GlassVarying {
+    let low = max(edges.xy, glass.clip.xy);
+    let high = max(min(edges.zw, glass.clip.zw), low);
     let unit_vertex = vec2<f32>(f32(vertex_id & 1u), 0.5 * f32(vertex_id & 2u));
     let position = mix(low, high, unit_vertex) / glass.viewport_size;
     var out: GlassVarying;
     out.position = vec4<f32>(position.x * 2.0 - 1.0, 1.0 - position.y * 2.0, 0.0, 1.0);
     return out;
+}
+
+@vertex
+fn vs_glass_shadow(@builtin(vertex_index) vertex_id: u32) -> GlassVarying {
+    return glass_rectangle(vertex_id, glass.bounds);
+}
+
+@vertex
+fn vs_glass(@builtin(vertex_index) vertex_id: u32) -> GlassVarying {
+    // One pixel is for the antialiased edge.
+    let reach = glass.half_size + 1.0;
+    return glass_rectangle(vertex_id, vec4<f32>(glass.center - reach, glass.center + reach));
 }
 
 // Signed distance and outward normal of a rounded rectangle whose corners are superellipses.
@@ -334,29 +350,52 @@ fn glass_body(p: vec2<f32>, d: f32, n: vec2<f32>, half_min: f32) -> vec4<f32> {
     return c;
 }
 
+// How much of a pixel at this distance from the outline is glass.
+fn glass_coverage(d: f32) -> f32 {
+    return (1.0 - smoothstep(-0.72, 0.72, d)) * glass.opacity;
+}
+
+fn glass_normal(field: vec3<f32>) -> vec2<f32> {
+    return field.yz / max(length(field.yz), 1e-4);
+}
+
+// Blended over the frame.
+@fragment
+fn fs_glass_shadow(input: GlassVarying) -> @location(0) vec4<f32> {
+    let p = input.position.xy;
+    let field = glass_shape(p - glass.center);
+    let coverage = glass_coverage(field.x);
+    // The part of the pixel that isn't glass is in the shadow. The glass is drawn over that and
+    // hides as much as it covers, which this makes up for.
+    let strength = (glass.opacity - coverage) / max(1.0 - coverage, 1e-3);
+    if (strength <= 0.0) {
+        return vec4<f32>(0.0);
+    }
+    let half_min = min(glass.half_size.x, glass.half_size.y);
+    return glass_shadow(p, field.x, glass_normal(field), half_min) * strength;
+}
+
+// Multiplies the frame by one minus the alpha of this.
+@fragment
+fn fs_glass_cutout(input: GlassVarying) -> @location(0) vec4<f32> {
+    return vec4<f32>(glass_coverage(glass_shape(input.position.xy - glass.center).x));
+}
+
+// Added to the frame.
 @fragment
 fn fs_glass(input: GlassVarying) -> @location(0) vec4<f32> {
     let p = input.position.xy;
     let field = glass_shape(p - glass.center);
-    let d = field.x;
-    let n = field.yz / max(length(field.yz), 1e-4);
+    let coverage = glass_coverage(field.x);
+    if (coverage <= 0.0) {
+        return vec4<f32>(0.0);
+    }
     let half_min = min(glass.half_size.x, glass.half_size.y);
-    let coverage = 1.0 - smoothstep(-0.72, 0.72, d);
-
-    let behind = glass_tap(p, 0.0);
-    var result = behind;
-    if (coverage < 1.0 && glass.shadow > 0.001) {
-        let shadow = glass_shadow(p, d, n, half_min);
-        result = shadow + behind * (1.0 - shadow.a);
-    }
-    if (coverage > 0.0) {
-        var body = glass_body(p, d, n, half_min);
-        // Most windows have 8 bits per channel: a little noise hides the steps in smooth areas.
-        let noise = fract(52.9829189 * fract(dot(p, vec2<f32>(0.06711056, 0.00583715)))) - 0.5;
-        body = vec4<f32>(clamp(body.rgb + noise / 255.0, vec3<f32>(0.0), vec3<f32>(body.a)), body.a);
-        result = mix(result, body, coverage);
-    }
-    return mix(behind, result, glass.opacity);
+    let body = glass_body(p, field.x, glass_normal(field), half_min);
+    // Most windows have 8 bits per channel: a little noise hides the steps in smooth areas.
+    let noise = fract(52.9829189 * fract(dot(p, vec2<f32>(0.06711056, 0.00583715)))) - 0.5;
+    let rgb = clamp(body.rgb + noise / 255.0, vec3<f32>(0.0), vec3<f32>(body.a));
+    return vec4<f32>(rgb, body.a) * coverage;
 }
 
 // One step of the blur: draws a level from the one above it with a binomial filter.

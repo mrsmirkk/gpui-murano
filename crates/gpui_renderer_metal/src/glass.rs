@@ -14,12 +14,13 @@ use gpui::{
 use objc2::{rc::Retained, runtime::ProtocolObject};
 use objc2_foundation::{NSRange, NSString};
 use objc2_metal::{
-    MTLBlitCommandEncoder, MTLClearColor, MTLCommandBuffer, MTLCommandEncoder, MTLDevice,
-    MTLLibrary, MTLLoadAction, MTLOrigin, MTLPixelFormat, MTLPrimitiveType,
-    MTLRenderCommandEncoder, MTLRenderPassDescriptor, MTLRenderPipelineDescriptor,
-    MTLRenderPipelineState, MTLSamplerAddressMode, MTLSamplerDescriptor, MTLSamplerMinMagFilter,
-    MTLSamplerMipFilter, MTLSamplerState, MTLSize, MTLStorageMode, MTLStoreAction, MTLTexture,
-    MTLTextureDescriptor, MTLTextureType, MTLTextureUsage, MTLViewport,
+    MTLBlendFactor, MTLBlendOperation, MTLBlitCommandEncoder, MTLClearColor, MTLCommandBuffer,
+    MTLCommandEncoder, MTLDevice, MTLLibrary, MTLLoadAction, MTLOrigin, MTLPixelFormat,
+    MTLPrimitiveType, MTLRenderCommandEncoder, MTLRenderPassDescriptor,
+    MTLRenderPipelineDescriptor, MTLRenderPipelineState, MTLSamplerAddressMode,
+    MTLSamplerDescriptor, MTLSamplerMinMagFilter, MTLSamplerMipFilter, MTLSamplerState, MTLSize,
+    MTLStorageMode, MTLStoreAction, MTLTexture, MTLTextureDescriptor, MTLTextureType,
+    MTLTextureUsage, MTLViewport,
 };
 
 const FRAME_FORMAT: MTLPixelFormat = MTLPixelFormat::BGRA8Unorm;
@@ -45,6 +46,8 @@ mod slot {
 }
 
 pub(crate) struct GlassRenderer {
+    shadow_pipeline: RenderPipeline,
+    cutout_pipeline: RenderPipeline,
     glass_pipeline: RenderPipeline,
     blur_pipeline: RenderPipeline,
     copy_pipeline: RenderPipeline,
@@ -76,14 +79,35 @@ impl GlassRenderer {
         sampler_descriptor.setMipFilter(MTLSamplerMipFilter::Nearest);
         sampler_descriptor.setSAddressMode(MTLSamplerAddressMode::ClampToEdge);
         sampler_descriptor.setTAddressMode(MTLSamplerAddressMode::ClampToEdge);
-        Ok(Self {
-            glass_pipeline: build_pipeline_state(
+        let glass_pipeline = |label, functions, source, destination| {
+            build_pipeline_state(
                 device,
                 library,
-                "glass",
-                ["vs_glass", "fs_glass"],
+                label,
+                functions,
                 FRAME_FORMAT,
                 MTLPixelFormat::Depth32Float,
+                Some([source, destination]),
+            )
+        };
+        Ok(Self {
+            shadow_pipeline: glass_pipeline(
+                "glass_shadow",
+                ["vs_glass_shadow", "fs_glass_shadow"],
+                MTLBlendFactor::One,
+                MTLBlendFactor::OneMinusSourceAlpha,
+            )?,
+            cutout_pipeline: glass_pipeline(
+                "glass_cutout",
+                ["vs_glass", "fs_glass_cutout"],
+                MTLBlendFactor::Zero,
+                MTLBlendFactor::OneMinusSourceAlpha,
+            )?,
+            glass_pipeline: glass_pipeline(
+                "glass",
+                ["vs_glass", "fs_glass"],
+                MTLBlendFactor::One,
+                MTLBlendFactor::One,
             )?,
             blur_pipeline: build_pipeline_state(
                 device,
@@ -92,6 +116,7 @@ impl GlassRenderer {
                 ["vs_glass_fill", "fs_glass_blur"],
                 BLURRED_FORMAT,
                 MTLPixelFormat::Invalid,
+                None,
             )?,
             copy_pipeline: build_pipeline_state(
                 device,
@@ -100,6 +125,7 @@ impl GlassRenderer {
                 ["vs_glass_fill", "fs_glass_copy"],
                 FRAME_FORMAT,
                 MTLPixelFormat::Invalid,
+                None,
             )?,
             sampler: device
                 .newSamplerStateWithDescriptor(&sampler_descriptor)
@@ -217,28 +243,39 @@ impl GlassRenderer {
         glasses: &[PaintGlass],
     ) -> Result<()> {
         let frame = self.frame.as_ref().context("missing glass frame")?;
-        encoder.setRenderPipelineState(&self.glass_pipeline);
         // SAFETY: The textures and the sampler match the shader's slots.
         unsafe {
             encoder.setFragmentTexture_atIndex(Some(&frame.scene), slot::SCENE_TEXTURE);
             encoder.setFragmentTexture_atIndex(Some(&frame.blurred), slot::BLURRED_TEXTURE);
             encoder.setFragmentSamplerState_atIndex(Some(&self.sampler), slot::SAMPLER);
         }
-        for glass in glasses {
+        let draw = |glass: &PaintGlass, pipelines: &[&RenderPipeline]| {
             let instance = GlassInstance::new(glass, frame.size);
             let bytes = NonNull::from(&instance).cast();
             let length = mem::size_of_val(&instance);
-            // SAFETY: The instance is copied and matches the shader's struct in both stages. The
-            // vertex shader makes the four vertices up from it.
+            // SAFETY: The instance is copied and matches the shader's struct in both stages.
             unsafe {
                 encoder.setVertexBytes_length_atIndex(bytes, length, slot::PARAMS_BUFFER);
                 encoder.setFragmentBytes_length_atIndex(bytes, length, slot::PARAMS_BUFFER);
-                encoder.drawPrimitives_vertexStart_vertexCount(
-                    MTLPrimitiveType::TriangleStrip,
-                    0,
-                    4,
-                );
             }
+            for pipeline in pipelines {
+                encoder.setRenderPipelineState(pipeline);
+                // SAFETY: The vertex shader makes the four vertices up from the instance.
+                unsafe {
+                    encoder.drawPrimitives_vertexStart_vertexCount(
+                        MTLPrimitiveType::TriangleStrip,
+                        0,
+                        4,
+                    );
+                }
+            }
+        };
+        // The shadow of one glass can reach another, so all of them are drawn first.
+        for glass in glasses.iter().filter(|glass| glass.has_shadow()) {
+            draw(glass, &[&self.shadow_pipeline]);
+        }
+        for glass in glasses {
+            draw(glass, &[&self.cutout_pipeline, &self.glass_pipeline]);
         }
         Ok(())
     }
@@ -359,7 +396,8 @@ fn begin_pass(
         .context("creating glass render encoder")
 }
 
-/// Glass reads what it covers, so none of these pipelines blend.
+/// Without `blend_factors`, what is drawn replaces what is there. With them, the two are multiplied
+/// by the first and the second one and added.
 fn build_pipeline_state(
     device: &ProtocolObject<dyn MTLDevice>,
     library: &ProtocolObject<dyn MTLLibrary>,
@@ -367,6 +405,7 @@ fn build_pipeline_state(
     [vertex_name, fragment_name]: [&str; 2],
     pixel_format: MTLPixelFormat,
     depth_format: MTLPixelFormat,
+    blend_factors: Option<[MTLBlendFactor; 2]>,
 ) -> Result<RenderPipeline> {
     let function = |name: &str| {
         library
@@ -380,6 +419,15 @@ fn build_pipeline_state(
     // SAFETY: Index zero is within the pipeline's color attachment array.
     let attachment = unsafe { descriptor.colorAttachments().objectAtIndexedSubscript(0) };
     attachment.setPixelFormat(pixel_format);
+    if let Some([source, destination]) = blend_factors {
+        attachment.setBlendingEnabled(true);
+        attachment.setRgbBlendOperation(MTLBlendOperation::Add);
+        attachment.setAlphaBlendOperation(MTLBlendOperation::Add);
+        attachment.setSourceRGBBlendFactor(source);
+        attachment.setSourceAlphaBlendFactor(source);
+        attachment.setDestinationRGBBlendFactor(destination);
+        attachment.setDestinationAlphaBlendFactor(destination);
+    }
     descriptor.setDepthAttachmentPixelFormat(depth_format);
     device
         .newRenderPipelineStateWithDescriptor_error(&descriptor)

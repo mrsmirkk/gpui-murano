@@ -76,8 +76,11 @@ the window itself paints. Applications can't read the desktop behind them.
 
 ## Keep it fast {#keep-it-fast}
 
-A window without glass costs nothing extra. Glass that doesn't overlap other glass is drawn
-together. Each glass on top of other glass needs another copy of what is
-beneath it, so avoid deep stacks. Large blur radii cost little more than small ones.
+A window without glass costs nothing extra. Glass side by side, such as a row of
+buttons, is drawn together, so many pieces cost little more than one. Such pieces
+don't show each other, and their shadows fall beneath all of them.
+
+Each glass on top of other glass needs another copy of what is beneath it, so
+avoid deep stacks. Large blur radii cost little more than small ones.
 
 [example]: https://github.com/zed-industries/gpui/blob/main/crates/gpui/examples/glass.rs

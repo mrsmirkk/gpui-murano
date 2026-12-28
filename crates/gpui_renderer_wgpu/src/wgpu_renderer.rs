@@ -1661,7 +1661,7 @@ impl WgpuRendererCore {
                             Some(depth_view),
                             &mut queries,
                         );
-                        glass.draw(range, &mut pass)?;
+                        glass.draw(&scene.glasses[range.clone()], range, &mut pass)?;
                         pass.set_bind_group(0, &self.resources().globals_bind_group, &[]);
                     }
                     // Native views are only composited by the Metal renderer.

@@ -102,13 +102,13 @@ struct PageTree {
 /// The ordering of a bounds in the high bits, then its kind, which orders the
 /// bounds that share an ordering.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq, PartialOrd, Ord)]
-struct Key(u64);
+pub(super) struct Key(u64);
 
 impl Key {
     /// Orderings start at 1, so this compares below every stored key.
-    const MIN: Key = Key(0);
+    pub(super) const MIN: Key = Key(0);
 
-    fn new(ordering: u32, kind: PrimitiveKind) -> Self {
+    pub(super) fn new(ordering: u32, kind: PrimitiveKind) -> Self {
         debug_assert!(
             (kind as u64) < 1 << 8,
             "{kind:?} doesn't fit in the kind bits"
@@ -116,8 +116,20 @@ impl Key {
         Self((u64::from(ordering) << 8) | kind as u64)
     }
 
-    fn ordering(self) -> u32 {
+    pub(super) fn ordering(self) -> u32 {
         (self.0 >> 8) as u32
+    }
+
+    /// The ordering of bounds above the ones with this key, which is the same one if it is
+    /// allowed to share the ordering of this kind.
+    pub(super) fn order_above(self, max_shared_kind: PrimitiveKind) -> u32 {
+        if self == Self::MIN {
+            1
+        } else if self <= Self::new(self.ordering(), max_shared_kind) {
+            self.ordering()
+        } else {
+            self.ordering() + 1
+        }
     }
 }
 
@@ -744,21 +756,23 @@ impl BoundsTree {
     /// bounds that intersect with the new bounds. The new bounds share that
     /// maximum ordering instead if every intersecting bounds there has a kind
     /// of at most `max_shared_kind`, since those are drawn first.
-    pub(super) fn insert(
+    ///
+    /// `beneath` is the greatest key among bounds in other places that intersect
+    /// with the new bounds too, or [`Key::MIN`].
+    pub(super) fn insert_above(
         &mut self,
+        beneath: Key,
         new_bounds: Bounds<ScaledPixels>,
         kind: PrimitiveKind,
         max_shared_kind: PrimitiveKind,
     ) -> u32 {
         let new_bounds = NodeBounds::from_bounds(&new_bounds);
         let max_intersecting = self.find_max_key(&new_bounds);
-        let ordering = match &max_intersecting {
-            None => 1,
-            Some((max_key, _)) if *max_key <= Key::new(max_key.ordering(), max_shared_kind) => {
-                max_key.ordering()
-            }
-            Some((max_key, _)) => max_key.ordering() + 1,
+        let beneath = match max_intersecting {
+            None => beneath,
+            Some((max_key, _)) => beneath.max(max_key),
         };
+        let ordering = beneath.order_above(max_shared_kind);
         let key = Key::new(ordering, kind);
 
         // Any query intersecting the new bounds would also intersect the winner,
@@ -788,6 +802,13 @@ impl BoundsTree {
         self.tiers[tier].insert(new_bounds, key, &mut self.insert_path);
 
         ordering
+    }
+
+    /// The greatest key among all bounds that intersect with `bounds`, or
+    /// [`Key::MIN`].
+    pub(super) fn max_key(&mut self, bounds: &Bounds<ScaledPixels>) -> Key {
+        self.find_max_key(&NodeBounds::from_bounds(bounds))
+            .map_or(Key::MIN, |(key, _)| key)
     }
 
     fn tier_for(bounds: &NodeBounds, scene_bounds: &NodeBounds) -> usize {
@@ -846,6 +867,17 @@ mod tests {
     use super::*;
     use crate::{Bounds, Point, ScaledPixels, Size};
     use rand::{Rng, SeedableRng};
+
+    impl BoundsTree {
+        fn insert(
+            &mut self,
+            new_bounds: Bounds<ScaledPixels>,
+            kind: PrimitiveKind,
+            max_shared_kind: PrimitiveKind,
+        ) -> u32 {
+            self.insert_above(Key::MIN, new_bounds, kind, max_shared_kind)
+        }
+    }
 
     #[test]
     fn test_insert() {

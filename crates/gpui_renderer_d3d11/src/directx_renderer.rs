@@ -1791,6 +1791,29 @@ pub(crate) fn create_opaque_blend_state(device: &ID3D11Device) -> Result<ID3D11B
     }
 }
 
+/// A state that adds what is drawn, multiplied by `source`, to what is there, multiplied by
+/// `destination`.
+#[inline]
+pub(crate) fn create_sum_blend_state(
+    device: &ID3D11Device,
+    source: D3D11_BLEND,
+    destination: D3D11_BLEND,
+) -> Result<ID3D11BlendState> {
+    let mut desc = D3D11_BLEND_DESC::default();
+    desc.RenderTarget[0].BlendEnable = true.into();
+    desc.RenderTarget[0].BlendOp = D3D11_BLEND_OP_ADD;
+    desc.RenderTarget[0].BlendOpAlpha = D3D11_BLEND_OP_ADD;
+    desc.RenderTarget[0].SrcBlend = source;
+    desc.RenderTarget[0].SrcBlendAlpha = source;
+    desc.RenderTarget[0].DestBlend = destination;
+    desc.RenderTarget[0].DestBlendAlpha = destination;
+    desc.RenderTarget[0].RenderTargetWriteMask = D3D11_COLOR_WRITE_ENABLE_ALL.0 as u8;
+    let mut state = None;
+    // SAFETY: The description is valid for the call, and `state` outlives it.
+    unsafe { device.CreateBlendState(&desc, Some(&mut state))? };
+    state.context("missing blend state")
+}
+
 #[inline]
 fn create_depth_stencil_state(
     device: &ID3D11Device,
@@ -1990,6 +2013,8 @@ pub(crate) mod shader_resources {
         MonochromeSprite,
         SubpixelSprite,
         PolychromeSprite,
+        GlassShadow,
+        GlassCutout,
         Glass,
         GlassBlur,
     }
@@ -2035,6 +2060,14 @@ pub(crate) mod shader_resources {
             }
             (ShaderModule::PolychromeSprite, ShaderStage::Fragment) => {
                 compiled_shader!("polychrome_sprite_ps")
+            }
+            (ShaderModule::GlassShadow, ShaderStage::Vertex) => compiled_shader!("glass_shadow_vs"),
+            (ShaderModule::GlassShadow, ShaderStage::Fragment) => {
+                compiled_shader!("glass_shadow_ps")
+            }
+            (ShaderModule::GlassCutout, ShaderStage::Vertex) => compiled_shader!("glass_cutout_vs"),
+            (ShaderModule::GlassCutout, ShaderStage::Fragment) => {
+                compiled_shader!("glass_cutout_ps")
             }
             (ShaderModule::Glass, ShaderStage::Vertex) => compiled_shader!("glass_vs"),
             (ShaderModule::Glass, ShaderStage::Fragment) => compiled_shader!("glass_ps"),

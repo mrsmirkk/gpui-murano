@@ -43,6 +43,8 @@ struct GlassPipelines {
     glass_layout: wgpu::BindGroupLayout,
     blur_layout: wgpu::BindGroupLayout,
     copy_layout: wgpu::BindGroupLayout,
+    shadow: wgpu::RenderPipeline,
+    cutout: wgpu::RenderPipeline,
     glass: wgpu::RenderPipeline,
     blur: wgpu::RenderPipeline,
     copy: wgpu::RenderPipeline,
@@ -229,16 +231,37 @@ impl GlassRenderer {
         Ok(())
     }
 
-    /// Draws the glass at `range` of the scene given to [`Self::prepare`], which has to have been
-    /// captured. Binds a group of its own at index 0.
-    pub(crate) fn draw(&self, range: Range<usize>, pass: &mut wgpu::RenderPass<'_>) -> Result<()> {
+    /// Draws `glasses`, which are at `range` of the scene given to [`Self::prepare`] and have to
+    /// have been captured. Binds a group of its own at index 0.
+    pub(crate) fn draw(
+        &self,
+        glasses: &[PaintGlass],
+        range: Range<usize>,
+        pass: &mut wgpu::RenderPass<'_>,
+    ) -> Result<()> {
         let frame = self.frame.as_ref().context("missing glass frame")?;
-        pass.set_pipeline(&self.pipelines.glass);
-        for index in range {
+        let bind = |pass: &mut wgpu::RenderPass<'_>, index: usize| {
             let offset = u32::try_from(index as u64 * UNIFORM_STRIDE)
                 .context("too much glass in the scene")?;
             pass.set_bind_group(0, &frame.instances.bind_group, &[offset]);
+            anyhow::Ok(())
+        };
+        // The shadow of one glass can reach another, so all of them are drawn first.
+        pass.set_pipeline(&self.pipelines.shadow);
+        for (index, _) in range
+            .clone()
+            .zip(glasses)
+            .filter(|(_, glass)| glass.has_shadow())
+        {
+            bind(pass, index)?;
             pass.draw(0..4, 0..1);
+        }
+        for index in range {
+            bind(pass, index)?;
+            for pipeline in [&self.pipelines.cutout, &self.pipelines.glass] {
+                pass.set_pipeline(pipeline);
+                pass.draw(0..4, 0..1);
+            }
         }
         Ok(())
     }
@@ -336,6 +359,7 @@ impl GlassPipelines {
                         fragment,
                         topology,
                         format,
+                        blend,
                         depth_stencil| {
             let layout = device.create_pipeline_layout(&wgpu::PipelineLayoutDescriptor {
                 label: Some(label),
@@ -356,8 +380,7 @@ impl GlassPipelines {
                     entry_point: Some(fragment),
                     targets: &[Some(wgpu::ColorTargetState {
                         format,
-                        // Glass reads what it covers, so it replaces it.
-                        blend: None,
+                        blend,
                         write_mask: wgpu::ColorWrites::ALL,
                     })],
                     compilation_options: wgpu::PipelineCompilationOptions::default(),
@@ -372,21 +395,53 @@ impl GlassPipelines {
                 cache: None,
             })
         };
-        let glass = pipeline(
+        let glass_pipeline = |label, vertex, fragment, src_factor, dst_factor| {
+            let component = wgpu::BlendComponent {
+                src_factor,
+                dst_factor,
+                operation: wgpu::BlendOperation::Add,
+            };
+            pipeline(
+                label,
+                &glass_layout,
+                vertex,
+                fragment,
+                wgpu::PrimitiveTopology::TriangleStrip,
+                frame_format,
+                Some(wgpu::BlendState {
+                    color: component,
+                    alpha: component,
+                }),
+                // Glass is over everything that was drawn before it.
+                Some(wgpu::DepthStencilState {
+                    format: DEPTH_FORMAT,
+                    depth_write_enabled: Some(false),
+                    depth_compare: Some(wgpu::CompareFunction::Always),
+                    stencil: wgpu::StencilState::default(),
+                    bias: wgpu::DepthBiasState::default(),
+                }),
+            )
+        };
+        let shadow = glass_pipeline(
+            "glass_shadow",
+            "vs_glass_shadow",
+            "fs_glass_shadow",
+            wgpu::BlendFactor::One,
+            wgpu::BlendFactor::OneMinusSrcAlpha,
+        );
+        let cutout = glass_pipeline(
+            "glass_cutout",
+            "vs_glass",
+            "fs_glass_cutout",
+            wgpu::BlendFactor::Zero,
+            wgpu::BlendFactor::OneMinusSrcAlpha,
+        );
+        let glass = glass_pipeline(
             "glass",
-            &glass_layout,
             "vs_glass",
             "fs_glass",
-            wgpu::PrimitiveTopology::TriangleStrip,
-            frame_format,
-            // Glass is over everything that was drawn before it.
-            Some(wgpu::DepthStencilState {
-                format: DEPTH_FORMAT,
-                depth_write_enabled: Some(false),
-                depth_compare: Some(wgpu::CompareFunction::Always),
-                stencil: wgpu::StencilState::default(),
-                bias: wgpu::DepthBiasState::default(),
-            }),
+            wgpu::BlendFactor::One,
+            wgpu::BlendFactor::One,
         );
         let blur = pipeline(
             "glass_blur",
@@ -395,6 +450,7 @@ impl GlassPipelines {
             "fs_glass_blur",
             wgpu::PrimitiveTopology::TriangleList,
             blurred_format,
+            None,
             None,
         );
         let copy = pipeline(
@@ -405,11 +461,14 @@ impl GlassPipelines {
             wgpu::PrimitiveTopology::TriangleList,
             frame_format,
             None,
+            None,
         );
         Self {
             glass_layout,
             blur_layout,
             copy_layout,
+            shadow,
+            cutout,
             glass,
             blur,
             copy,
@@ -605,8 +664,11 @@ mod tests {
 
     use super::*;
 
-    const ENTRY_POINTS: [(naga::ShaderStage, &str); 5] = [
+    const ENTRY_POINTS: [(naga::ShaderStage, &str); 8] = [
+        (naga::ShaderStage::Vertex, "vs_glass_shadow"),
+        (naga::ShaderStage::Fragment, "fs_glass_shadow"),
         (naga::ShaderStage::Vertex, "vs_glass"),
+        (naga::ShaderStage::Fragment, "fs_glass_cutout"),
         (naga::ShaderStage::Fragment, "fs_glass"),
         (naga::ShaderStage::Vertex, "vs_glass_fill"),
         (naga::ShaderStage::Fragment, "fs_glass_blur"),
