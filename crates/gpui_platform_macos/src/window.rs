@@ -4484,6 +4484,12 @@ extern "C" fn blurred_view_init_with_frame(
 extern "C" fn blurred_view_update_layer(this: &AnyObject, _: Sel) {
     unsafe {
         let _: () = msg_send![super(this, class!(NSVisualEffectView)), updateLayer];
+        // With "Reduce transparency", the view draws a color in place of the blur. Without that
+        // color, what's behind the window would show through sharply.
+        let workspace = NSWorkspace::sharedWorkspace();
+        if msg_send![&*workspace, accessibilityDisplayShouldReduceTransparency] {
+            return;
+        }
         let layer: *mut AnyObject = msg_send![this, layer];
         if !layer.is_null() {
             remove_layer_background(layer);
