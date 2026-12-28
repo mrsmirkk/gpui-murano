@@ -1,0 +1,58 @@
+# Throwaway: a new project that depends on the fork as the README says.
+name: Probe
+on:
+  push:
+    branches: ['probe/**']
+permissions:
+  contents: read
+concurrency:
+  group: probe-${{ github.ref }}
+  cancel-in-progress: true
+jobs:
+  consumer:
+    name: consumer ${{ matrix.os }}
+    runs-on: ${{ matrix.os }}
+    timeout-minutes: 30
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [ubuntu-24.04, windows-2022]
+    defaults:
+      run:
+        shell: bash
+    steps:
+      - uses: actions/checkout@93cb6efe18208431cddfb8368fd83d5badbf9bfd # v5.0.1
+        with:
+          persist-credentials: false
+      - if: runner.os == 'Linux'
+        uses: ./.github/actions/linux-deps
+      - name: Build a new project with the lines from the README
+        run: |
+          version=$(grep -oE 'channel *= *"[^"]+"' rust-toolchain.toml | cut -d'"' -f2)
+          rustup toolchain install "$version" --profile minimal
+          curl -sSf -o readme.md "https://raw.githubusercontent.com/mrsmirkk/gpui-murano/murano-v0.1.0/README.md"
+          project="$RUNNER_TEMP/consumer"; mkdir -p "$project/src"
+          { printf '[package]\nname = "consumer"\nversion = "0.1.0"\nedition = "2024"\n\n'; awk '/^```toml/{f=1;next} /^```/{if(f)exit} f' readme.md; } > "$project/Cargo.toml"
+          cat "$project/Cargo.toml"
+          cat > "$project/src/main.rs" <<'RUST'
+          use gpui::{App, Context, Glass, Window, WindowOptions, div, prelude::*, px};
+
+          struct Hello;
+
+          impl Render for Hello {
+              fn render(&mut self, _: &mut Window, _: &mut Context<Self>) -> impl IntoElement {
+                  div()
+                      .size_full()
+                      .child(div().rounded_full().glass(Glass::regular()).child("Play"))
+                      .child(div().backdrop_blur(px(12.)).child("Blur"))
+              }
+          }
+
+          fn main() {
+              gpui_platform::application().run(|cx: &mut App| {
+                  cx.open_window(WindowOptions::default(), |_, cx| cx.new(|_| Hello)).detach();
+              });
+          }
+          RUST
+          cd "$project" && cargo "+$version" build
+          grep -A2 'name = "gpui"' Cargo.lock
