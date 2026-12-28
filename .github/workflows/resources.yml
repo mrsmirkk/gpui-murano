@@ -70,10 +70,16 @@ jobs:
       - name: Measure the program
         if: contains(matrix.part, 'program')
         run: |
-          python3 -m venv "$RUNNER_TEMP/venv" 2>/dev/null || python -m venv "$RUNNER_TEMP/venv"
-          python=$(ls "$RUNNER_TEMP"/venv/bin/python "$RUNNER_TEMP"/venv/Scripts/python.exe 2>/dev/null | head -1)
+          if [[ "$RUNNER_OS" == Windows ]]; then
+            python -m venv "$RUNNER_TEMP/venv"
+            python="$RUNNER_TEMP/venv/Scripts/python.exe"
+            extension=.exe
+          else
+            python3 -m venv "$RUNNER_TEMP/venv"
+            python="$RUNNER_TEMP/venv/bin/python"
+            extension=
+          fi
           "$python" -m pip install --quiet psutil
-          extension=$([[ "$RUNNER_OS" == Windows ]] && echo .exe || true)
           display=()
           if [[ "$RUNNER_OS" == Linux ]]; then
             sudo apt-get install --yes --quiet xvfb openbox mesa-vulkan-drivers > /dev/null
@@ -97,5 +103,4 @@ jobs:
           name: resources-${{ matrix.part }}-${{ matrix.os }}
           retention-days: 14
           path: |
-            out/*.md
-            out/*.txt
+            out/
