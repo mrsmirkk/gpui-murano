@@ -1,0 +1,56 @@
+# Throwaway: checks what a blurred window shows on macOS.
+name: Probe
+on:
+  push:
+    branches: ['probe/**']
+permissions:
+  contents: read
+concurrency:
+  group: probe-${{ github.ref }}
+  cancel-in-progress: true
+jobs:
+  macos:
+    name: check ${{ matrix.os }}
+    runs-on: ${{ matrix.os }}
+    timeout-minutes: 40
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [macos-15, macos-26]
+    steps:
+      - uses: actions/checkout@93cb6efe18208431cddfb8368fd83d5badbf9bfd # v5.0.1
+        with:
+          persist-credentials: false
+      - uses: ./.github/actions/ci-setup
+      - run: |
+          xcrun metal --version || xcodebuild -downloadComponent MetalToolchain
+          brew install --quiet cliclick
+          cargo build --locked -p gpui --example glass
+      - name: Reduced
+        run: |
+          defaults write com.apple.universalaccess reduceTransparency -bool true
+          bash .github/scripts/glass/macos.sh out/reduced reduced
+      - name: Not reduced
+        if: ${{ !cancelled() }}
+        run: |
+          defaults write com.apple.universalaccess reduceTransparency -bool false
+          bash .github/scripts/glass/macos.sh out/not-reduced
+      - name: Changed while the window is open
+        if: ${{ !cancelled() }}
+        continue-on-error: true
+        run: |
+          mkdir -p out/live
+          ./target/debug/examples/glass > out/live/example.log 2>&1 & app=$!
+          sleep 8
+          bounds=$(osascript -e "tell application \"System Events\" to tell (first process whose unix id is $app) to get {position, size} of window 1" | tr -d ' ')
+          IFS=, read -r x y width height <<< "$bounds"
+          cliclick "c:$((x + width / 2 + 150)),$((y + height - 38))"; sleep 2
+          screencapture -x out/live/1-not-reduced.png
+          defaults write com.apple.universalaccess reduceTransparency -bool true; sleep 4
+          screencapture -x out/live/2-reduced.png
+          defaults write com.apple.universalaccess reduceTransparency -bool false; sleep 4
+          screencapture -x out/live/3-not-reduced.png
+          kill "$app"
+      - uses: actions/upload-artifact@043fb46d1a93c77aae656e7c1c64a875d1fc6a0a # v7.0.1
+        if: ${{ !cancelled() }}
+        with: { name: 'check-${{ matrix.os }}', retention-days: 7, path: out/ }
