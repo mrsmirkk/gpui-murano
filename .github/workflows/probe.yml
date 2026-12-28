@@ -1,0 +1,83 @@
+name: Probe
+on: { push: { branches: ['probe/**'] } }
+permissions: { contents: read }
+env: { CARGO_INCREMENTAL: '0', CARGO_PROFILE_DEV_DEBUG: '0', RUST_BACKTRACE: '1', GPUI_BASE: dae5f999 }
+jobs:
+  mac:
+    name: Everything (${{ matrix.os }})
+    runs-on: ${{ matrix.os }}
+    timeout-minutes: 150
+    strategy: { fail-fast: false, matrix: { os: [macos-14, macos-15, macos-26] } }
+    env: { GPUI_TEST_WINDOW_MANAGER: '1' }
+    defaults: { run: { shell: bash } }
+    steps:
+      - uses: actions/checkout@93cb6efe18208431cddfb8368fd83d5badbf9bfd
+        with: { persist-credentials: false, fetch-depth: 0 }
+      - uses: ./.github/actions/ci-setup
+      - name: System
+        run: |
+          sw_vers; xcodebuild -version; system_profiler SPDisplaysDataType || true
+          xcrun metal --version || { xcodebuild -downloadComponent MetalToolchain; xcrun metal --version; }
+      - name: Glass renderer tests
+        if: ${{ !cancelled() }}
+        run: cargo test --locked -p gpui_platform --features test-support --test renderer --no-fail-fast
+      - name: Glass renderer tests with shaders compiled at run time
+        if: ${{ !cancelled() }}
+        run: cargo test --locked -p gpui_platform --features test-support,runtime_shaders --test renderer --no-fail-fast
+      - name: Window
+        if: ${{ !cancelled() }}
+        run: |
+          brew install --quiet cliclick || true
+          cargo build --locked -p gpui --example glass
+          bash .github/scripts/glass/macos.sh out/window
+      - name: Scenes
+        if: ${{ !cancelled() }}
+        run: |
+          bash crates/gpui_visual_tests/fonts/fetch-cjk-font.sh
+          cargo run --locked --release -p gpui_visual_tests --features test-support --bin render_scenes -- --out "out/scenes/fork-macOS"
+      - uses: actions/upload-artifact@043fb46d1a93c77aae656e7c1c64a875d1fc6a0a
+        if: ${{ !cancelled() }}
+        with: { name: 'mac-first-${{ matrix.os }}', path: out/ }
+      - name: Visual tests
+        if: ${{ !cancelled() }}
+        run: cargo test --locked --release -p gpui_visual_tests
+      - name: Cost
+        if: ${{ !cancelled() }}
+        run: |
+          mkdir -p out/cost
+          cargo bench --locked -p gpui_platform --features bench-support --bench glass 2>&1 | tee out/cost/glass.txt
+      - name: Scenes with wgpu, and those of GPUI
+        if: ${{ !cancelled() }}
+        run: |
+          cargo run --locked --release -p gpui_visual_tests --features wgpu --bin render_scenes -- --out "out/scenes/wgpu-macOS" --scene glass_blur --scene glass_materials --scene glass_order
+          git worktree add --detach gpui-base "$GPUI_BASE"
+          cp crates/gpui_visual_tests/fonts/noto/*.otf gpui-base/crates/gpui_visual_tests/fonts/noto/
+          cd gpui-base
+          CARGO_TARGET_DIR=../target cargo run --locked --release -p gpui_visual_tests --features test-support --bin render_scenes -- --out "../out/scenes/gpui-macOS"
+      - uses: actions/upload-artifact@043fb46d1a93c77aae656e7c1c64a875d1fc6a0a
+        if: ${{ !cancelled() }}
+        with: { name: 'mac-all-${{ matrix.os }}', path: out/ }
+      - uses: taiki-e/install-action@a6b2e2dcd845ddd7f509ce4f3ed3d922b80cc5d9
+        if: ${{ !cancelled() }}
+        with: { tool: nextest }
+      - name: All tests
+        if: ${{ !cancelled() }}
+        env: { GPUI_LEAK_DETECTION: '1', RUST_LOG: info }
+        run: cargo nextest run --locked --workspace --no-fail-fast --lib --bins --tests -E 'not binary_id(gpui-macros::ui)'
+      - name: Clippy
+        if: ${{ !cancelled() }}
+        run: cargo clippy --locked --workspace --all-targets --all-features -- --deny warnings
+  ios:
+    runs-on: macos-26
+    timeout-minutes: 60
+    steps:
+      - uses: actions/checkout@93cb6efe18208431cddfb8368fd83d5badbf9bfd
+        with: { persist-credentials: false }
+      - uses: ./.github/actions/ci-setup
+      - run: |
+          xcrun --sdk iphonesimulator metal --version || { xcodebuild -downloadComponent MetalToolchain; xcrun --sdk iphonesimulator metal --version; }
+          rustup target add aarch64-apple-ios-sim
+      - run: bash .github/scripts/glass/ios.sh
+      - uses: actions/upload-artifact@043fb46d1a93c77aae656e7c1c64a875d1fc6a0a
+        if: ${{ !cancelled() }}
+        with: { name: window-ios, path: target/ci-ios/ }
