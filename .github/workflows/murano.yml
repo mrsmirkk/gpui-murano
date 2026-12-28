@@ -1,6 +1,6 @@
 name: Murano
 
-# Everything that GPUI checks on every platform, and what this fork adds: that scenes without
+# Everything that GPUI checks on Linux, macOS, Windows and the web, and what this fork adds: that scenes without
 # glass render exactly as in GPUI, that glass renders the same on every platform, how the glass
 # example looks in real windows, and what glass costs.
 on:
@@ -37,9 +37,9 @@ jobs:
     with:
       linux: true
       web: true
-      # The `ios` job below runs the same checks with the glass example.
+      # The fork isn't meant for iOS, and for now not for FreeBSD.
       ios: false
-      freebsd: true
+      freebsd: false
 
   scenes:
     name: Scenes (${{ matrix.os }})
@@ -273,33 +273,6 @@ jobs:
           name: window-web
           retention-days: 14
           path: target/window/
-
-  ios:
-    name: Window (iOS simulator)
-    runs-on: macos-26
-    timeout-minutes: 60
-    steps:
-      - uses: actions/checkout@93cb6efe18208431cddfb8368fd83d5badbf9bfd # v5.0.1
-        with:
-          persist-credentials: false
-      - uses: ./.github/actions/ci-setup
-      - name: Prepare Metal and Rust for the iOS simulator
-        shell: bash
-        run: |
-          if ! xcrun --sdk iphonesimulator metal --version; then
-            xcodebuild -downloadComponent MetalToolchain
-            xcrun --sdk iphonesimulator metal --version
-          fi
-          rustup target add aarch64-apple-ios-sim
-      - name: Show the example
-        run: bash .github/scripts/glass/ios.sh
-      - name: Upload the screenshots
-        if: ${{ !cancelled() }}
-        uses: actions/upload-artifact@043fb46d1a93c77aae656e7c1c64a875d1fc6a0a # v7.0.1
-        with:
-          name: window-ios
-          retention-days: 14
-          path: target/ci-ios/
 
   # Hosted runners have no graphics card, so this renders on the processor. Compare the scenes of one platform with each other, not platforms.
   cost:
