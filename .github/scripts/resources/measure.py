@@ -3,6 +3,8 @@
 Usage: measure.py GPUI_EXECUTABLE FORK_EXECUTABLE REPEATS
 """
 
+import ctypes
+import filecmp
 import re
 import shutil
 import statistics
@@ -17,6 +19,35 @@ import psutil
 gpui, fork = (str(Path(argument).resolve()) for argument in sys.argv[1:3])
 repeats = int(sys.argv[3])
 MEGABYTE = 1024 * 1024
+if filecmp.cmp(gpui, fork, shallow=False):
+    sys.exit("Both programs are the same file, so there is nothing to compare")
+
+
+def cycles(process):
+    count = ctypes.c_uint64()
+    if not ctypes.windll.kernel32.QueryProcessCycleTime(ctypes.c_void_p(int(process)), ctypes.byref(count)):
+        raise ctypes.WinError()
+    return count.value
+
+
+def cycles_per_second():
+    this_process = -1
+    started, first = time.perf_counter(), cycles(this_process)
+    while time.perf_counter() - started < 0.5:
+        pass
+    return (cycles(this_process) - first) / (time.perf_counter() - started)
+
+
+if sys.platform == "win32":
+    CYCLES_PER_SECOND = cycles_per_second()
+
+
+def processor_time(app, process):
+    if sys.platform == "win32":
+        # The times that Windows reports count whole ticks of 16 ms and miss shorter work.
+        return cycles(app._handle) / CYCLES_PER_SECOND
+    times = process.cpu_times()
+    return times.user + times.system
 
 
 def memory(process):
@@ -41,8 +72,7 @@ def run(executable, mode):
         process = psutil.Process(app.pid)
         for line in app.stdout:
             name, frames = line.split()
-            times = process.cpu_times()
-            samples[name] = (time.monotonic(), times.user + times.system, int(frames))
+            samples[name] = (time.perf_counter(), processor_time(app, process), int(frames))
             if name == "animated":
                 still_memory = memory(process)
             if name == "end":

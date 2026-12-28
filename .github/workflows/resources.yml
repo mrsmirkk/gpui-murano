@@ -63,8 +63,10 @@ jobs:
             mv "$tree/crates/gpui/examples/resources/no_glass.rs" "$RUNNER_TEMP/no_glass.rs"
           done
           cp "$RUNNER_TEMP/no_glass.rs" gpui-base/crates/gpui/examples/resources/glass.rs
-          (cd gpui-base && CARGO_TARGET_DIR=../target cargo build --locked --release -p gpui --example resources)
-          cp "target/release/examples/resources$extension" "out/gpui$extension"
+          # Each has its own target directory. In a shared one, Cargo takes what it built for GPUI
+          # for this fork, because their packages have the same names and paths.
+          (cd gpui-base && cargo build --locked --release -p gpui --example resources)
+          cp "gpui-base/target/release/examples/resources$extension" "out/gpui$extension"
           cargo build --locked --release -p gpui --example resources
           cp "target/release/examples/resources$extension" "out/fork$extension"
       - name: Measure the program
@@ -94,8 +96,11 @@ jobs:
           for round in 1 2; do
             for tree in gpui-base .; do
               name=$([[ "$tree" == . ]] && echo fork || echo gpui)
-              (cd "$tree" && CARGO_TARGET_DIR="$GITHUB_WORKSPACE/target" cargo bench --locked -p gpui_platform --features bench-support --bench realistic_ui) > "out/frames-$name-$round.txt" 2>&1 || { tail -50 "out/frames-$name-$round.txt"; exit 1; }
+              (cd "$tree" && cargo bench --locked -p gpui_platform --features bench-support --bench realistic_ui) > "out/frames-$name-$round.txt" 2>&1 || { tail -50 "out/frames-$name-$round.txt"; exit 1; }
             done
+          done
+          for name in gpui fork; do
+            grep -q 'Compiling gpui v' "out/frames-$name-1.txt" || { echo "::error::$name was not built"; exit 1; }
           done
       - uses: actions/upload-artifact@043fb46d1a93c77aae656e7c1c64a875d1fc6a0a # v7.0.1
         if: ${{ !cancelled() }}
