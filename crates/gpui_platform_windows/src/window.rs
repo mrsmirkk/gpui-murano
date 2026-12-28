@@ -2429,11 +2429,17 @@ fn apply_background_appearance(
         MicaBackdrop | MicaAltBackdrop if build_number < 22621 => Opaque,
         _ => next,
     };
-    current.set(drawn);
+    let previous = current.replace(drawn);
     match drawn {
         Opaque => set_window_composition_attribute(hwnd, build_number, None, 0),
         Transparent => set_window_composition_attribute(hwnd, build_number, None, 2),
-        Blurred => set_window_composition_attribute(hwnd, build_number, Some((0, 0, 0, 0)), 4),
+        Blurred => {
+            // Without this, Windows Server 2022 leaves a window that was `Transparent` sharp.
+            if previous == Transparent {
+                set_window_composition_attribute(hwnd, build_number, None, 0);
+            }
+            set_window_composition_attribute(hwnd, build_number, Some((0, 0, 0, 0)), 4);
+        }
         MicaBackdrop | MicaAltBackdrop => {}
     }
     Ok(())
