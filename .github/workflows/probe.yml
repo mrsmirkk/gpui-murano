@@ -1,0 +1,47 @@
+# Throwaway: under which conditions Windows blurs a window of GPUI.
+name: Probe
+on:
+  push:
+    branches: ['probe/**']
+permissions:
+  contents: read
+concurrency:
+  group: probe-${{ github.ref }}
+  cancel-in-progress: true
+jobs:
+  windows:
+    name: state ${{ matrix.os }}
+    runs-on: ${{ matrix.os }}
+    timeout-minutes: 30
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [windows-2022, windows-2025]
+    steps:
+      - uses: actions/checkout@93cb6efe18208431cddfb8368fd83d5badbf9bfd # v5.0.1
+        with:
+          persist-credentials: false
+      - uses: ./.github/actions/ci-setup
+      - run: cargo build --locked -p gpui --example glass
+      - name: Show the example
+        shell: pwsh
+        run: |
+          $cs = @'
+          using System; using System.Drawing; using System.Windows.Forms;
+          class Stripes : Form { protected override void OnPaint(PaintEventArgs e) { for (int x = 0; x < Width; x += 40) e.Graphics.FillRectangle((x / 40) % 2 == 0 ? Brushes.Orange : Brushes.White, x, 0, 40, Height); }
+              static void Main() { Application.Run(new Stripes { FormBorderStyle = FormBorderStyle.None, StartPosition = FormStartPosition.Manual, Bounds = new Rectangle(0, 0, 1000, 700), TopMost = true, ShowInTaskbar = false }); } }
+          '@
+          Set-Content stripes.cs $cs
+          & "$env:WINDIR\Microsoft.NET\Framework64\v4.0.30319\csc.exe" /nologo /target:winexe /r:System.Windows.Forms.dll /r:System.Drawing.dll stripes.cs
+          .github/scripts/glass/windows.ps1 -Out out/1-as-is-no-stripes
+          Start-Process .\stripes.exe; Start-Sleep 2
+          .github/scripts/glass/windows.ps1 -Out out/2-stripes
+          Stop-Process -Name dwm -Force; Start-Sleep 5
+          .github/scripts/glass/windows.ps1 -Out out/3-dwm-restarted
+          Set-ItemProperty 'HKLM:\SOFTWARE\Microsoft\Windows\DWM' ForceEffectMode 2 -Type DWord
+          .github/scripts/glass/windows.ps1 -Out out/4-forced
+          Stop-Process -Name dwm -Force; Start-Sleep 5
+          .github/scripts/glass/windows.ps1 -Out out/5-forced-dwm-restarted
+      - uses: actions/upload-artifact@043fb46d1a93c77aae656e7c1c64a875d1fc6a0a # v7.0.1
+        if: ${{ !cancelled() }}
+        with: { name: 'state-${{ matrix.os }}', retention-days: 7, path: out/ }
