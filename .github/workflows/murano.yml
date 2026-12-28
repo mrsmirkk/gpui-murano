@@ -1,0 +1,284 @@
+name: Murano
+
+# Everything that GPUI checks on every platform, and what this fork adds: that scenes without
+# glass render exactly as in GPUI, that glass renders the same on every platform, how the glass
+# example looks in real windows, and what glass costs.
+on:
+  push:
+    branches: [glass, 'ci/**']
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: ${{ github.workflow }}-${{ github.ref }}
+  cancel-in-progress: true
+
+env:
+  CARGO_TERM_COLOR: always
+  CARGO_INCREMENTAL: '0'
+  CARGO_PROFILE_DEV_DEBUG: '0'
+  RUST_BACKTRACE: '1'
+  # The GPUI commit that this fork is based on.
+  GPUI_BASE: dae5f999
+
+jobs:
+  native:
+    uses: ./.github/workflows/native.yml
+    with:
+      linux: true
+      macos: true
+      windows: true
+      macos_intel: true
+
+  platform:
+    uses: ./.github/workflows/platform.yml
+    with:
+      linux: true
+      web: true
+      ios: true
+      freebsd: true
+
+  scenes:
+    name: Scenes (${{ matrix.os }})
+    runs-on: ${{ matrix.os }}
+    timeout-minutes: 90
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [ubuntu-22.04, macos-15, windows-2022]
+    defaults:
+      run:
+        shell: bash
+    steps:
+      - uses: actions/checkout@93cb6efe18208431cddfb8368fd83d5badbf9bfd # v5.0.1
+        with:
+          persist-credentials: false
+          fetch-depth: 0
+      - uses: ./.github/actions/ci-setup
+      - if: runner.os == 'Linux'
+        uses: ./.github/actions/linux-deps
+      - name: Download the CJK font
+        run: bash crates/gpui_visual_tests/fonts/fetch-cjk-font.sh
+      - name: Run the visual tests
+        run: cargo test --locked --release -p gpui_visual_tests
+      - name: Render the scenes
+        if: ${{ !cancelled() }}
+        run: cargo run --locked --release -p gpui_visual_tests --features test-support --bin render_scenes -- --out "scenes/fork-$RUNNER_OS"
+      - name: Render the glass scenes with wgpu
+        if: ${{ !cancelled() && runner.os != 'Linux' }}
+        run: cargo run --locked --release -p gpui_visual_tests --features wgpu --bin render_scenes -- --out "scenes/wgpu-$RUNNER_OS" --scene glass_blur --scene glass_materials --scene glass_order
+      - name: Render the scenes with shaders compiled at run time
+        if: ${{ !cancelled() && runner.os == 'macOS' }}
+        run: cargo test --locked --release -p gpui_platform --features test-support,runtime_shaders --test renderer
+      - name: Render the scenes of GPUI
+        if: ${{ !cancelled() }}
+        run: |
+          git worktree add --detach gpui-base "$GPUI_BASE"
+          cp crates/gpui_visual_tests/fonts/noto/*.otf gpui-base/crates/gpui_visual_tests/fonts/noto/
+          cd gpui-base
+          CARGO_TARGET_DIR=../target cargo run --locked --release -p gpui_visual_tests --features test-support --bin render_scenes -- --out "../scenes/gpui-$RUNNER_OS"
+      - name: Upload the images
+        if: ${{ !cancelled() }}
+        uses: actions/upload-artifact@043fb46d1a93c77aae656e7c1c64a875d1fc6a0a # v7.0.1
+        with:
+          name: scenes-${{ runner.os }}
+          retention-days: 14
+          path: scenes/
+
+  compare:
+    name: Compare the scenes
+    needs: scenes
+    if: ${{ !cancelled() }}
+    runs-on: ubuntu-24.04
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@93cb6efe18208431cddfb8368fd83d5badbf9bfd # v5.0.1
+        with:
+          persist-credentials: false
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333
+        with:
+          pattern: scenes-*
+          path: scenes
+          merge-multiple: true
+      - name: Compare
+        shell: bash
+        run: |
+          python3 -m venv "$RUNNER_TEMP/venv"
+          "$RUNNER_TEMP/venv/bin/pip" install --quiet pillow
+          "$RUNNER_TEMP/venv/bin/python" .github/scripts/glass/compare.py scenes | tee -a "$GITHUB_STEP_SUMMARY"
+
+  windows-on-screen:
+    name: Window (${{ matrix.name }})
+    runs-on: ${{ matrix.os }}
+    timeout-minutes: 60
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - { name: x11-picom, os: ubuntu-22.04, script: linux-x11.sh openbox, packages: xvfb openbox picom feh xdotool x11-utils imagemagick }
+          - { name: x11-kwin, os: ubuntu-22.04, script: linux-x11.sh kwin, packages: xvfb kwin-x11 feh xdotool x11-utils imagemagick }
+          - { name: wayland, os: ubuntu-22.04, script: linux-wayland.sh, packages: sway grim jq imagemagick }
+          - { name: macos-15, os: macos-15, script: macos.sh }
+          - { name: macos-26, os: macos-26, script: macos.sh }
+          - { name: windows-2022, os: windows-2022 }
+          - { name: windows-2025, os: windows-2025 }
+    defaults:
+      run:
+        shell: bash
+    steps:
+      - uses: actions/checkout@93cb6efe18208431cddfb8368fd83d5badbf9bfd # v5.0.1
+        with:
+          persist-credentials: false
+      - uses: ./.github/actions/ci-setup
+      - if: runner.os == 'Linux'
+        uses: ./.github/actions/linux-deps
+      - name: Install the desktop
+        if: runner.os == 'Linux'
+        env:
+          PACKAGES: ${{ matrix.packages }}
+        run: |
+          read -r -a packages <<< "$PACKAGES"
+          sudo apt-get install -y --no-install-recommends "${packages[@]}"
+      - name: Install a clicking tool
+        if: runner.os == 'macOS'
+        run: brew install --quiet cliclick
+      - run: cargo build --locked -p gpui --example glass
+      - name: Show the example
+        if: runner.os != 'Windows'
+        env:
+          SCRIPT: ${{ matrix.script }}
+        run: |
+          read -r -a script <<< "$SCRIPT"
+          bash ".github/scripts/glass/${script[0]}" "${script[@]:1}" target/window
+      - name: Show the example
+        if: runner.os == 'Windows'
+        shell: pwsh
+        run: .github/scripts/glass/windows.ps1 -Out target/window
+      - name: Upload the screenshots
+        if: ${{ !cancelled() }}
+        uses: actions/upload-artifact@043fb46d1a93c77aae656e7c1c64a875d1fc6a0a # v7.0.1
+        with:
+          name: window-${{ matrix.name }}
+          retention-days: 14
+          path: target/window/
+
+  web:
+    name: Window (web)
+    runs-on: ubuntu-24.04
+    timeout-minutes: 60
+    steps:
+      - uses: actions/checkout@93cb6efe18208431cddfb8368fd83d5badbf9bfd # v5.0.1
+        with:
+          persist-credentials: false
+      - uses: ./.github/actions/ci-setup
+      - uses: actions/setup-node@48b55a011bda9f5d6aeb4c2d9c7362e8dae4041e
+        with:
+          node-version: '24.23.0'
+          package-manager-cache: false
+      - name: Install Trunk
+        shell: bash
+        env:
+          TRUNK_VERSION: '0.21.14'
+          TRUNK_SHA256: f2b4680cd239693a646a2795e4633c625328d7b2a044fbe749fa3a2fe9e7036b
+        run: |
+          mkdir -p "$RUNNER_TEMP/trunk"
+          cd "$RUNNER_TEMP/trunk"
+          curl --fail --silent --show-error --location --retry 3 --retry-all-errors --output trunk.tar.gz \
+            "https://github.com/trunk-rs/trunk/releases/download/v${TRUNK_VERSION}/trunk-x86_64-unknown-linux-gnu.tar.gz"
+          echo "$TRUNK_SHA256  trunk.tar.gz" | sha256sum --check
+          tar -xzf trunk.tar.gz
+          echo "$PWD" >> "$GITHUB_PATH"
+      - name: Show the example
+        run: bash .github/scripts/glass/web.sh target/window
+      - name: Upload the screenshots
+        if: ${{ !cancelled() }}
+        uses: actions/upload-artifact@043fb46d1a93c77aae656e7c1c64a875d1fc6a0a # v7.0.1
+        with:
+          name: window-web
+          retention-days: 14
+          path: target/window/
+
+  ios:
+    name: Window (iOS simulator)
+    runs-on: macos-26
+    timeout-minutes: 60
+    steps:
+      - uses: actions/checkout@93cb6efe18208431cddfb8368fd83d5badbf9bfd # v5.0.1
+        with:
+          persist-credentials: false
+      - uses: ./.github/actions/ci-setup
+      - name: Prepare Metal and Rust for the iOS simulator
+        shell: bash
+        run: |
+          if ! xcrun --sdk iphonesimulator metal --version; then
+            xcodebuild -downloadComponent MetalToolchain
+            xcrun --sdk iphonesimulator metal --version
+          fi
+          rustup target add aarch64-apple-ios-sim
+      - name: Show the example
+        run: bash .github/scripts/glass/ios.sh
+      - name: Upload the screenshots
+        if: ${{ !cancelled() }}
+        uses: actions/upload-artifact@043fb46d1a93c77aae656e7c1c64a875d1fc6a0a # v7.0.1
+        with:
+          name: window-ios
+          retention-days: 14
+          path: target/ci-ios/
+
+  # Hosted runners have no graphics card: Linux and Windows render on the processor, and macOS
+  # has a virtual one. Compare the scenes of one platform with each other, not platforms.
+  cost:
+    name: Cost of glass (${{ matrix.os }})
+    runs-on: ${{ matrix.os }}
+    timeout-minutes: 60
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [ubuntu-22.04, macos-15, windows-2022]
+    defaults:
+      run:
+        shell: bash
+    steps:
+      - uses: actions/checkout@93cb6efe18208431cddfb8368fd83d5badbf9bfd # v5.0.1
+        with:
+          persist-credentials: false
+      - uses: ./.github/actions/ci-setup
+      - if: runner.os == 'Linux'
+        uses: ./.github/actions/linux-deps
+      - run: cargo bench --locked -p gpui_platform --features bench-support --bench glass --no-run
+      - name: Measure
+        run: |
+          mkdir -p target/cost
+          cargo bench --locked -p gpui_platform --features bench-support --bench glass 2>&1 | tee target/cost/glass.txt
+      - uses: actions/upload-artifact@043fb46d1a93c77aae656e7c1c64a875d1fc6a0a # v7.0.1
+        if: ${{ !cancelled() }}
+        with:
+          name: cost-${{ runner.os }}
+          retention-days: 14
+          path: target/cost/
+
+  extras:
+    name: Formatting, examples, web unit tests and scripts
+    runs-on: ubuntu-22.04
+    timeout-minutes: 60
+    steps:
+      - uses: actions/checkout@93cb6efe18208431cddfb8368fd83d5badbf9bfd # v5.0.1
+        with:
+          persist-credentials: false
+      - uses: ./.github/actions/ci-setup
+      - uses: ./.github/actions/linux-deps
+      - run: cargo fmt --all -- --check
+      - if: ${{ !cancelled() }}
+        run: ./script/check-todos
+      - if: ${{ !cancelled() }}
+        run: cargo test --locked -p gpui_platform_web --lib
+      - if: ${{ !cancelled() }}
+        run: cargo test --locked -p gpui --examples --features test-support
+      - if: ${{ !cancelled() }}
+        run: 'cargo test --locked -p gpui --lib --features hot-reload hot_reload::'
+      - if: ${{ !cancelled() }}
+        run: cargo doc --locked --no-deps -p gpui -p gpui_platform
+      - if: ${{ !cancelled() }}
+        run: ./script/release-notes check

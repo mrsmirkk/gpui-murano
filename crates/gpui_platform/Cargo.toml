@@ -60,6 +60,11 @@ harness = false
 required-features = ["bench-support"]
 
 [[bench]]
+name = "glass"
+harness = false
+required-features = ["bench-support"]
+
+[[bench]]
 name = "focus_cleanup"
 harness = false
 required-features = ["bench-support"]
