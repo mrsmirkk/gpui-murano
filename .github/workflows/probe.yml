@@ -1,0 +1,56 @@
+name: Probe
+on: { push: { branches: ["probe/**"] } }
+permissions: { contents: read }
+env: { CARGO_INCREMENTAL: "0", CARGO_PROFILE_DEV_DEBUG: "0" }
+jobs:
+  windows-on-screen:
+    name: Window (${{ matrix.name }})
+    runs-on: ${{ matrix.os }}
+    timeout-minutes: 60
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          # Mesa on Ubuntu 22.04 shows nothing in Xvfb, even without glass.
+          - { name: x11-kwin, os: ubuntu-24.04, script: linux-x11.sh kwin, packages: xvfb kwin-x11 dbus-x11 feh xdotool x11-utils imagemagick }
+          - { name: windows-2022, os: windows-2022 }
+    defaults:
+      run:
+        shell: bash
+    steps:
+      - uses: actions/checkout@93cb6efe18208431cddfb8368fd83d5badbf9bfd # v5.0.1
+        with:
+          persist-credentials: false
+      - uses: ./.github/actions/ci-setup
+      - if: runner.os == 'Linux'
+        uses: ./.github/actions/linux-deps
+      - name: Install the desktop
+        if: runner.os == 'Linux'
+        env:
+          PACKAGES: ${{ matrix.packages }}
+        run: |
+          read -r -a packages <<< "$PACKAGES"
+          sudo apt-get install -y --no-install-recommends "${packages[@]}"
+      - name: Install a clicking tool
+        if: runner.os == 'macOS'
+        run: brew install --quiet cliclick
+      - run: cargo build --locked -p gpui --example glass
+      - name: Show the example
+        if: runner.os != 'Windows'
+        env:
+          SCRIPT: ${{ matrix.script }}
+        run: |
+          read -r -a script <<< "$SCRIPT"
+          bash ".github/scripts/glass/${script[0]}" "${script[@]:1}" target/window
+      - name: Show the example
+        if: runner.os == 'Windows'
+        shell: pwsh
+        run: .github/scripts/glass/windows.ps1 -Out target/window
+      - name: Upload the screenshots
+        if: ${{ !cancelled() }}
+        uses: actions/upload-artifact@043fb46d1a93c77aae656e7c1c64a875d1fc6a0a # v7.0.1
+        with:
+          name: window-${{ matrix.name }}
+          retention-days: 14
+          path: target/window/
+
