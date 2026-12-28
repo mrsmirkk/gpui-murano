@@ -1,0 +1,49 @@
+# Throwaway: a row of glass buttons before and after, on the same machine.
+name: Probe
+on:
+  push:
+    branches: ['probe/**']
+permissions:
+  contents: read
+concurrency:
+  group: probe-${{ github.ref }}
+  cancel-in-progress: true
+jobs:
+  pair:
+    name: pair ${{ matrix.os }}
+    runs-on: ${{ matrix.os }}
+    timeout-minutes: 60
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [ubuntu-22.04, windows-2022, macos-15]
+    defaults:
+      run:
+        shell: bash
+    steps:
+      - uses: actions/checkout@93cb6efe18208431cddfb8368fd83d5badbf9bfd # v5.0.1
+        with:
+          persist-credentials: false
+          fetch-depth: 0
+      - uses: ./.github/actions/ci-setup
+      - if: runner.os == 'Linux'
+        uses: ./.github/actions/linux-deps
+      - if: runner.os == 'macOS'
+        run: xcrun metal --version || xcodebuild -downloadComponent MetalToolchain
+      - name: Measure both twice
+        run: |
+          mkdir -p out
+          git worktree add --detach before a7be2005
+          for round in 1 2; do
+            for tree in before .; do
+              name=$([[ "$tree" == . ]] && echo after || echo before)
+              (cd "$tree" && cargo bench --locked -p gpui_platform --features bench-support --bench glass) > "out/$name-$round.txt" 2>&1 || { tail -50 "out/$name-$round.txt"; exit 1; }
+            done
+          done
+          grep -q 'Compiling gpui v' out/before-1.txt && grep -q 'Compiling gpui v' out/after-1.txt
+      - uses: actions/upload-artifact@043fb46d1a93c77aae656e7c1c64a875d1fc6a0a # v7.0.1
+        if: ${{ !cancelled() }}
+        with:
+          name: pair-${{ matrix.os }}
+          retention-days: 7
+          path: out/
