@@ -1,4 +1,6 @@
-# GPUI
+# GPUI Murano
+
+An unofficial fork of [GPUI](https://github.com/zed-industries/gpui) with liquid glass, backdrop blur, and more window blur. It isn't affiliated with Zed Industries.
 
 [![License](https://img.shields.io/badge/license-Apache--2.0-blue.svg)](https://github.com/zed-industries/gpui/blob/main/LICENSE-APACHE)
 [![Crates.io](https://img.shields.io/crates/v/gpui.svg)](https://crates.io/crates/gpui)
@@ -12,13 +14,27 @@ GPUI is a GPU-accelerated UI framework for Rust from the creators of [Zed](https
 
 ## About this fork
 
-This fork adds liquid glass, backdrop blur, and more window blur to GPUI:
+It is named after Murano, the Venetian island known for its glass. It adds to GPUI:
 
 * `div().glass(Glass::regular())` draws glass that bends, disperses, blurs, and tints what is painted beneath it. `Glass::clear()`, `thick()`, and `lens()` are other materials, and every property can be changed.
 * `div().backdrop_blur(px(12.))` only blurs, like the CSS filter.
 * Glass leaves transparent windows transparent, and `WindowBackgroundAppearance::Blurred` now also works on X11 and the web.
 
 Every renderer implements it: Metal, Direct3D 11, and wgpu (Vulkan, OpenGL, WebGPU, and WebGL2). It has been run on Windows and in the browser. On macOS, iOS, and Linux, it compiles but hasn't been run yet. Try it with `cargo run -p gpui --example glass`, and read [the guide](docs/src/app/glass.md). The glass is a port of [rust-glass](https://crates.io/crates/rust-glass), © 2026 Mohammad Amara, under the [MIT license](crates/gpui/LICENSE-rust-glass-MIT).
+
+### Use the fork
+
+The crates keep their names, so existing GPUI code works unchanged. Point both dependencies in your `Cargo.toml` to the fork:
+
+```toml
+[dependencies]
+gpui = { git = "https://github.com/mrsmirkk/gpui-murano", branch = "glass" }
+gpui_platform = { git = "https://github.com/mrsmirkk/gpui-murano", branch = "glass", features = ["font-kit", "wayland", "x11"] }
+```
+
+The fork isn't on crates.io: `cargo add gpui` installs the original, without glass.
+
+The rest of this page is from the original GPUI.
 
 ## Pre-1.0 Status
 
@@ -42,6 +58,8 @@ cargo new my-app
 cd my-app
 cargo add gpui gpui_platform --features gpui_platform/font-kit,gpui_platform/wayland,gpui_platform/x11
 ```
+
+This installs the original GPUI. For glass, [use the fork](#use-the-fork) instead.
 
 `gpui` provides the UI types. [`gpui_platform`](https://crates.io/crates/gpui_platform) connects them to your OS. Upgrade both crates together.
 
