@@ -20,7 +20,7 @@ It is named after Murano, the Venetian island known for its glass. It adds to GP
 * `div().backdrop_blur(px(12.))` only blurs, like the CSS filter.
 * Glass leaves transparent windows transparent, and `WindowBackgroundAppearance::Blurred` now also works on X11 and the web.
 
-Every renderer implements it: Metal, Direct3D 11, and wgpu (Vulkan, OpenGL, WebGPU, and WebGL2). It has been run on Windows and in the browser. On macOS, iOS, and Linux, it compiles but hasn't been run yet. Try it with `cargo run -p gpui --example glass`, and read [the guide](docs/src/app/glass.md). The glass is a port of [rust-glass](https://crates.io/crates/rust-glass), © 2026 Mohammad Amara, under the [MIT license](crates/gpui/LICENSE-rust-glass-MIT).
+Every renderer implements it: Metal, Direct3D 11, and wgpu (Vulkan, OpenGL, WebGPU, and WebGL2). It has been tested on Windows, macOS, Linux (X11 and Wayland), and in the browser. On iOS and FreeBSD, it hasn't been tested. Try it with `cargo run -p gpui --example glass`, and read [the guide](docs/src/app/glass.md). The glass is a port of [rust-glass](https://crates.io/crates/rust-glass), © 2026 Mohammad Amara, under the [MIT license](crates/gpui/LICENSE-rust-glass-MIT).
 
 ### Use the fork
 
