@@ -229,6 +229,12 @@ jobs:
         run: |
           read -r -a script <<< "$SCRIPT"
           bash ".github/scripts/glass/${script[0]}" "${script[@]:1}" target/window
+      - name: Let Windows blur without a graphics card
+        if: matrix.os == 'windows-2025'
+        shell: pwsh
+        run: |
+          Set-ItemProperty 'HKLM:\SOFTWARE\Microsoft\Windows\DWM' ForceEffectMode 2 -Type DWord
+          Stop-Process -Name dwm -Force; Start-Sleep 5
       - name: Show the example
         if: runner.os == 'Windows'
         shell: pwsh
