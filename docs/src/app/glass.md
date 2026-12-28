@@ -71,6 +71,12 @@ Set `window_background` in `WindowOptions`, or call
 | Web            | Blurs the page behind the canvas                                        |
 | iOS            | Not supported                                                           |
 
+Only the system can blur the desktop, so a window stays transparent, with a sharp
+desktop behind it, under other Wayland compositors, such as Sway. When people turn on
+"Reduce transparency" on macOS, or when Windows turns its effects off, a `Blurred`
+window gets a plain color instead. Keep text readable in each case: paint a
+background that is mostly opaque.
+
 Glass in such a window leaves it transparent, but can only bend and blur what
 the window itself paints. Applications can't read the desktop behind them.
 
