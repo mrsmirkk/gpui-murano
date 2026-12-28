@@ -73,7 +73,8 @@ jobs:
           git worktree add --detach gpui-base "$GPUI_BASE"
           cp crates/gpui_visual_tests/fonts/noto/*.otf gpui-base/crates/gpui_visual_tests/fonts/noto/
           cd gpui-base
-          CARGO_TARGET_DIR=../target cargo run --locked --release -p gpui_visual_tests --features test-support --bin render_scenes -- --out "../scenes/gpui-$RUNNER_OS"
+          # Not in the same target directory: Cargo would mix up what it built for the two.
+          cargo run --locked --release -p gpui_visual_tests --features test-support --bin render_scenes -- --out "../scenes/gpui-$RUNNER_OS"
       - name: Upload the images
         if: ${{ !cancelled() }}
         uses: actions/upload-artifact@043fb46d1a93c77aae656e7c1c64a875d1fc6a0a # v7.0.1
@@ -148,7 +149,9 @@ jobs:
           git worktree add --detach gpui-base "$GPUI_BASE"
           cp crates/gpui_visual_tests/fonts/noto/*.otf gpui-base/crates/gpui_visual_tests/fonts/noto/
           cd gpui-base
-          CARGO_TARGET_DIR=../target cargo run --locked --release -p gpui_visual_tests --features test-support --bin render_scenes -- --out "../out/scenes/gpui-${{ matrix.os }}"
+          # Not in the same target directory: Cargo would mix up what it built for the two.
+          cargo run --locked --release -p gpui_visual_tests --features test-support --bin render_scenes -- --out "../out/scenes/gpui-${{ matrix.os }}"
+          rm -rf target
       - name: Run the visual tests
         if: ${{ !cancelled() }}
         run: cargo test --locked --release -p gpui_visual_tests
