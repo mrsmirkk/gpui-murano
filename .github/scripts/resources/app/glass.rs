@@ -1,6 +1,6 @@
 use gpui::{AnyElement, Glass, div, prelude::*, px};
 
-pub fn elements() -> Vec<AnyElement> {
+pub(super) fn elements() -> Vec<AnyElement> {
     let glass = |x: f32, y: f32, width: f32, height: f32, label: &'static str| {
         div()
             .absolute()
