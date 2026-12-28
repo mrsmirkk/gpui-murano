@@ -1,0 +1,93 @@
+# Throwaway: why a blurred window isn't blurred on macOS.
+name: Probe
+on:
+  push:
+    branches: ['probe/**']
+permissions:
+  contents: read
+concurrency:
+  group: probe-${{ github.ref }}
+  cancel-in-progress: true
+jobs:
+  blur:
+    name: blur ${{ matrix.os }}
+    runs-on: ${{ matrix.os }}
+    timeout-minutes: 25
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [macos-14, macos-15, macos-26]
+    steps:
+      - uses: actions/checkout@93cb6efe18208431cddfb8368fd83d5badbf9bfd # v5.0.1
+        with:
+          persist-credentials: false
+      - uses: ./.github/actions/ci-setup
+      - name: Show windows with and without reduced transparency
+        run: |
+          mkdir -p out
+          cat > blur.swift <<'SWIFT'
+          import AppKit
+          setvbuf(stdout, nil, _IONBF, 0)
+          let app = NSApplication.shared
+          app.setActivationPolicy(.regular)
+          print("reduce transparency:", NSWorkspace.shared.accessibilityDisplayShouldReduceTransparency)
+          func dump(_ layer: CALayer, _ depth: Int) {
+              let filters = (layer.filters ?? []).map { "\($0)" }.joined(separator: ", ")
+              print(String(repeating: "  ", count: depth) + "\(type(of: layer)) hidden=\(layer.isHidden) background=\(layer.backgroundColor.map { "\($0.components ?? [])" } ?? "none") filters=[\(filters)]")
+              for sublayer in layer.sublayers ?? [] { dump(sublayer, depth + 1) }
+          }
+          class Stripes: NSView {
+              override func draw(_ rect: NSRect) {
+                  for x in stride(from: 0, to: bounds.width, by: 40) {
+                      (Int(x / 40) % 2 == 0 ? NSColor.black : NSColor.white).setFill()
+                      NSRect(x: x, y: 0, width: 40, height: bounds.height).fill()
+                  }
+              }
+          }
+          var windows: [NSWindow] = []
+          let behind = NSWindow(contentRect: NSRect(x: 0, y: 100, width: 1000, height: 560), styleMask: [.borderless], backing: .buffered, defer: false)
+          behind.contentView = Stripes()
+          behind.orderFront(nil)
+          windows.append(behind)
+          let materials: [NSVisualEffectView.Material] = [.underWindowBackground, .hudWindow, .sidebar]
+          for (index, material) in materials.enumerated() {
+              let window = NSWindow(contentRect: NSRect(x: 40 + 310 * index, y: 200, width: 290, height: 300), styleMask: [.titled], backing: .buffered, defer: false)
+              window.isOpaque = false
+              window.backgroundColor = NSColor(srgbRed: 0, green: 0, blue: 0, alpha: 0.0001)
+              let view = NSVisualEffectView(frame: window.contentView!.bounds)
+              view.material = material
+              view.blendingMode = .behindWindow
+              view.state = .active
+              window.contentView!.wantsLayer = true
+              window.contentView!.addSubview(view)
+              window.makeKeyAndOrderFront(nil)
+              windows.append(window)
+              DispatchQueue.main.asyncAfter(deadline: .now() + 3) { print("material", material.rawValue); if let layer = view.layer { dump(layer, 1) } }
+          }
+          app.activate(ignoringOtherApps: true)
+          DispatchQueue.main.asyncAfter(deadline: .now() + 9) { app.terminate(nil) }
+          app.run()
+          SWIFT
+          swiftc blur.swift -o blur
+          show() { ./blur > "out/$1.txt" & sleep 6; screencapture -x "out/$1.png"; wait; cat "out/$1.txt"; }
+          defaults read com.apple.universalaccess reduceTransparency || echo "reduceTransparency is not set"
+          show as-is
+          defaults write com.apple.universalaccess reduceTransparency -bool false || sudo defaults write com.apple.universalaccess reduceTransparency -bool false || true
+          defaults read com.apple.universalaccess reduceTransparency || true
+          show not-reduced
+          killall Dock SystemUIServer universalaccessd 2>/dev/null || true
+          sleep 3
+          show not-reduced-restarted
+      - name: Show the example without reduced transparency
+        if: ${{ !cancelled() }}
+        run: |
+          xcrun metal --version || xcodebuild -downloadComponent MetalToolchain
+          brew install --quiet cliclick
+          cargo build --locked -p gpui --example glass
+          bash .github/scripts/glass/macos.sh out/gpui
+      - uses: actions/upload-artifact@043fb46d1a93c77aae656e7c1c64a875d1fc6a0a # v7.0.1
+        if: ${{ !cancelled() }}
+        with:
+          name: macblur-${{ matrix.os }}
+          retention-days: 7
+          path: out/
