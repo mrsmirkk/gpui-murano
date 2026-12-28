@@ -63,11 +63,29 @@ struct GlassBlur {
 };
 constant float GLASS_MAX_LEVEL = 7.0;
 
+GlassVarying glass_rectangle(
+    uint vertex_id_3,
+    metal::float4 edges,
+    constant GlassInstance& glass
+) {
+    GlassVarying out_1 = {};
+    metal::float4 _e5 = glass.clip;
+    metal::float2 low = metal::max(edges.xy, _e5.xy);
+    metal::float4 _e11 = glass.clip;
+    metal::float2 high = metal::max(metal::min(edges.zw, _e11.zw), low);
+    metal::float2 unit_vertex = metal::float2(static_cast<float>(vertex_id_3 & 1u), 0.5 * static_cast<float>(vertex_id_3 & 2u));
+    metal::float2 _e27 = glass.viewport_size;
+    metal::float2 position = metal::mix(low, high, unit_vertex) / _e27;
+    out_1.position = metal::float4((position.x * 2.0) - 1.0, 1.0 - (position.y * 2.0), 0.0, 1.0);
+    GlassVarying _e44 = out_1;
+    return _e44;
+}
+
 metal::float3 glass_shape(
     metal::float2 p,
     constant GlassInstance& glass
 ) {
-    bool local_1 = {};
+    bool local = {};
     float n_2 = glass.power;
     bool left = p.x < 0.0;
     bool top = p.y < 0.0;
@@ -84,11 +102,11 @@ metal::float3 glass_shape(
     metal::float2 _e47 = glass.half_size;
     metal::float2 q = metal::abs(p) - (_e47 - r);
     if (q.x > 0.0) {
-        local_1 = q.y > 0.0;
+        local = q.y > 0.0;
     } else {
-        local_1 = false;
+        local = false;
     }
-    bool _e59 = local_1;
+    bool _e59 = local;
     if (_e59) {
         metal::float2 u = metal::max(q / r, metal::float2(0.00001));
         float l = metal::pow(metal::pow(u.x, n_2) + metal::pow(u.y, n_2), 1.0 / n_2);
@@ -262,7 +280,7 @@ metal::float4 glass_shadow(
     metal::sampler s_glass
 ) {
     metal::float3 rgb = metal::float3(0.0);
-    bool local_2 = {};
+    bool local_1 = {};
     float _e6 = glass.shadow_offset;
     metal::float2 _e12 = glass.center;
     metal::float3 _e14 = glass_shape((p_6 - metal::float2(0.0, _e6)) - _e12, glass);
@@ -276,11 +294,11 @@ metal::float4 glass_shadow(
     float a = metal::saturate((_e50 * soft) + contact);
     float _e59 = glass.shadow_tint;
     if (_e59 > 0.0) {
-        local_2 = a > 0.004;
+        local_1 = a > 0.004;
     } else {
-        local_2 = false;
+        local_1 = false;
     }
-    bool _e67 = local_2;
+    bool _e67 = local_1;
     if (_e67) {
         metal::float2 q_1 = p_6 - (n * (metal::max(d, 0.0) + (half_min * 0.95)));
         float _e79 = glass.scale;
@@ -312,14 +330,14 @@ metal::float4 glass_body(
 ) {
     float blur = {};
     metal::float4 c_4 = {};
+    bool local_2 = {};
     bool local_3 = {};
-    bool local_4 = {};
     metal::float3 sum = metal::float3(0.0);
     metal::float3 weights = metal::float3(0.0);
     float alpha = 0.0;
     float least = {};
     int i = 0;
-    bool local_5 = {};
+    bool local_4 = {};
     float depth_1 = metal::max(-(d_1), 0.0);
     metal::float2 _e9 = glass.light;
     float facing = metal::dot(n_1, _e9);
@@ -343,16 +361,16 @@ metal::float4 glass_body(
     float _e72 = blur;
     if (_e72 < 3.0) {
         if (!((spread_1 > 0.35))) {
-            local_4 = foot > 1.3;
+            local_3 = foot > 1.3;
         } else {
-            local_4 = true;
+            local_3 = true;
         }
-        bool _e85 = local_4;
-        local_3 = _e85;
+        bool _e85 = local_3;
+        local_2 = _e85;
     } else {
-        local_3 = false;
+        local_2 = false;
     }
-    bool _e87 = local_3;
+    bool _e87 = local_2;
     if (_e87) {
         float _e96 = blur;
         least = _e96;
@@ -451,8 +469,8 @@ metal::float4 glass_body(
         c_4 = _e336;
     }
     float _e341 = glass.scale;
-    float body_1 = metal::max(metal::min(half_min_1 * 0.95, 34.0 * _e341), 1.0);
-    float e_2 = 1.0 - metal::smoothstep(0.0, body_1, depth_1);
+    float body = metal::max(metal::min(half_min_1 * 0.95, 34.0 * _e341), 1.0);
+    float e_2 = 1.0 - metal::smoothstep(0.0, body, depth_1);
     metal::float4 _e351 = c_4;
     float _e356 = glass.inner_shadow;
     metal::float4 _e361 = glass_over(_e351, metal::float3(0.0), metal::saturate(((_e356 * e_2) * e_2) * near_side));
@@ -466,11 +484,11 @@ metal::float4 glass_body(
     float _e389 = glass_gauss(metal::max(depth_1 - (0.18 * _e375), 0.0) / metal::max(0.4 * _e383, 0.7));
     float _e392 = glass.dark_edge;
     if (_e392 > 0.0) {
-        local_5 = _e389 > 0.01;
+        local_4 = _e389 > 0.01;
     } else {
-        local_5 = false;
+        local_4 = false;
     }
-    bool _e400 = local_5;
+    bool _e400 = local_4;
     if (_e400) {
         metal::float2 _e405 = glass.center;
         metal::float2 q_3 = metal::mix(p_7 - (n_1 * half_min_1), _e405, 0.8);
@@ -532,6 +550,20 @@ metal::float4 glass_body(
     return _e615;
 }
 
+float glass_coverage(
+    float d_2,
+    constant GlassInstance& glass
+) {
+    float _e8 = glass.opacity;
+    return (1.0 - metal::smoothstep(-0.72, 0.72, d_2)) * _e8;
+}
+
+metal::float2 glass_normal(
+    metal::float3 field
+) {
+    return field.yz / metal::float2(metal::max(metal::length(field.yz), 0.0001));
+}
+
 metal::float4 glass_blur_tap(
     metal::float2 p_8,
     metal::texture2d<float, metal::access::sample> t_glass_scene,
@@ -545,38 +577,47 @@ metal::float4 glass_blur_tap(
     return _e20;
 }
 
+struct vs_glass_shadowInput {
+};
+struct vs_glass_shadowOutput {
+    metal::float4 position [[position]];
+};
+vertex vs_glass_shadowOutput vs_glass_shadow(
+  uint vertex_id [[vertex_id]]
+, constant GlassInstance& glass [[buffer(0)]]
+) {
+    metal::float4 _e3 = glass.bounds;
+    GlassVarying _e4 = glass_rectangle(vertex_id, _e3, glass);
+    const auto _tmp = _e4;
+    return vs_glass_shadowOutput { _tmp.position };
+}
+
+
 struct vs_glassInput {
 };
 struct vs_glassOutput {
     metal::float4 position [[position]];
 };
 vertex vs_glassOutput vs_glass(
-  uint vertex_id [[vertex_id]]
+  uint vertex_id_1 [[vertex_id]]
 , constant GlassInstance& glass [[buffer(0)]]
 ) {
-    GlassVarying out = {};
-    metal::float4 _e3 = glass.bounds;
-    metal::float4 _e7 = glass.clip;
-    metal::float2 low = metal::max(_e3.xy, _e7.xy);
-    metal::float4 _e12 = glass.bounds;
-    metal::float4 _e16 = glass.clip;
-    metal::float2 high = metal::max(metal::min(_e12.zw, _e16.zw), low);
-    metal::float2 unit_vertex = metal::float2(static_cast<float>(vertex_id & 1u), 0.5 * static_cast<float>(vertex_id & 2u));
-    metal::float2 _e32 = glass.viewport_size;
-    metal::float2 position = metal::mix(low, high, unit_vertex) / _e32;
-    out.position = metal::float4((position.x * 2.0) - 1.0, 1.0 - (position.y * 2.0), 0.0, 1.0);
-    GlassVarying _e49 = out;
-    const auto _tmp = _e49;
-    return vs_glassOutput { _tmp.position };
+    metal::float2 _e3 = glass.half_size;
+    metal::float2 reach = _e3 + metal::float2(1.0);
+    metal::float2 _e9 = glass.center;
+    metal::float2 _e13 = glass.center;
+    GlassVarying _e16 = glass_rectangle(vertex_id_1, metal::float4(_e9 - reach, _e13 + reach), glass);
+    const auto _tmp_1 = _e16;
+    return vs_glassOutput { _tmp_1.position };
 }
 
 
-struct fs_glassInput {
+struct fs_glass_shadowInput {
 };
-struct fs_glassOutput {
-    metal::float4 member_1 [[color(0)]];
+struct fs_glass_shadowOutput {
+    metal::float4 member_2 [[color(0)]];
 };
-fragment fs_glassOutput fs_glass(
+fragment fs_glass_shadowOutput fs_glass_shadow(
   metal::float4 position_1 [[position]]
 , constant GlassInstance& glass [[buffer(0)]]
 , metal::texture2d<float, metal::access::sample> t_glass_scene [[texture(0)]]
@@ -584,46 +625,69 @@ fragment fs_glassOutput fs_glass(
 , metal::sampler s_glass [[sampler(0)]]
 ) {
     const GlassVarying input = { position_1 };
-    metal::float4 result = {};
-    bool local = {};
-    metal::float4 body = {};
     metal::float2 p_9 = input.position.xy;
     metal::float2 _e5 = glass.center;
     metal::float3 _e7 = glass_shape(p_9 - _e5, glass);
-    float d_2 = _e7.x;
-    metal::float2 n_3 = _e7.yz / metal::float2(metal::max(metal::length(_e7.yz), 0.0001));
-    float _e19 = glass.half_size.x;
-    float _e23 = glass.half_size.y;
-    float half_min_2 = metal::min(_e19, _e23);
-    float coverage = 1.0 - metal::smoothstep(-0.72, 0.72, d_2);
-    metal::float4 _e31 = glass_tap(p_9, 0.0, glass, t_glass_scene, t_glass_blurred, s_glass);
-    result = _e31;
-    if (coverage < 1.0) {
-        float _e39 = glass.shadow;
-        local = _e39 > 0.001;
-    } else {
-        local = false;
+    float _e9 = glass_coverage(_e7.x, glass);
+    float _e12 = glass.opacity;
+    float strength_1 = (_e12 - _e9) / metal::max(1.0 - _e9, 0.001);
+    if (strength_1 <= 0.0) {
+        return fs_glass_shadowOutput { metal::float4(0.0) };
     }
-    bool _e43 = local;
-    if (_e43) {
-        metal::float4 _e44 = glass_shadow(p_9, d_2, n_3, half_min_2, glass, t_glass_scene, t_glass_blurred, s_glass);
-        result = _e44 + (_e31 * (1.0 - _e44.w));
+    float _e26 = glass.half_size.x;
+    float _e30 = glass.half_size.y;
+    float half_min_2 = metal::min(_e26, _e30);
+    metal::float2 _e33 = glass_normal(_e7);
+    metal::float4 _e34 = glass_shadow(p_9, _e7.x, _e33, half_min_2, glass, t_glass_scene, t_glass_blurred, s_glass);
+    return fs_glass_shadowOutput { _e34 * strength_1 };
+}
+
+
+struct fs_glass_cutoutInput {
+};
+struct fs_glass_cutoutOutput {
+    metal::float4 member_3 [[color(0)]];
+};
+fragment fs_glass_cutoutOutput fs_glass_cutout(
+  metal::float4 position_2 [[position]]
+, constant GlassInstance& glass [[buffer(0)]]
+) {
+    const GlassVarying input_1 = { position_2 };
+    metal::float2 _e5 = glass.center;
+    metal::float3 _e7 = glass_shape(input_1.position.xy - _e5, glass);
+    float _e9 = glass_coverage(_e7.x, glass);
+    return fs_glass_cutoutOutput { metal::float4(_e9) };
+}
+
+
+struct fs_glassInput {
+};
+struct fs_glassOutput {
+    metal::float4 member_4 [[color(0)]];
+};
+fragment fs_glassOutput fs_glass(
+  metal::float4 position_3 [[position]]
+, constant GlassInstance& glass [[buffer(0)]]
+, metal::texture2d<float, metal::access::sample> t_glass_scene [[texture(0)]]
+, metal::texture2d<float, metal::access::sample> t_glass_blurred [[texture(1)]]
+, metal::sampler s_glass [[sampler(0)]]
+) {
+    const GlassVarying input_2 = { position_3 };
+    metal::float2 p_10 = input_2.position.xy;
+    metal::float2 _e5 = glass.center;
+    metal::float3 _e7 = glass_shape(p_10 - _e5, glass);
+    float _e9 = glass_coverage(_e7.x, glass);
+    if (_e9 <= 0.0) {
+        return fs_glassOutput { metal::float4(0.0) };
     }
-    if (coverage > 0.0) {
-        metal::float4 _e52 = glass_body(p_9, d_2, n_3, half_min_2, glass, t_glass_scene, t_glass_blurred, s_glass);
-        body = _e52;
-        float noise = metal::fract(52.982918 * metal::fract(metal::dot(p_9, metal::float2(0.06711056, 0.00583715)))) - 0.5;
-        metal::float4 _e64 = body;
-        float _e73 = body.w;
-        float _e77 = body.w;
-        body = metal::float4(metal::clamp(_e64.xyz + metal::float3(noise / 255.0), metal::float3(0.0), metal::float3(_e73)), _e77);
-        metal::float4 _e79 = result;
-        metal::float4 _e80 = body;
-        result = metal::mix(_e79, _e80, coverage);
-    }
-    metal::float4 _e82 = result;
-    float _e85 = glass.opacity;
-    return fs_glassOutput { metal::mix(_e31, _e82, _e85) };
+    float _e17 = glass.half_size.x;
+    float _e21 = glass.half_size.y;
+    float half_min_3 = metal::min(_e17, _e21);
+    metal::float2 _e24 = glass_normal(_e7);
+    metal::float4 _e25 = glass_body(p_10, _e7.x, _e24, half_min_3, glass, t_glass_scene, t_glass_blurred, s_glass);
+    float noise = metal::fract(52.982918 * metal::fract(metal::dot(p_10, metal::float2(0.06711056, 0.00583715)))) - 0.5;
+    metal::float3 rgb_1 = metal::clamp(_e25.xyz + metal::float3(noise / 255.0), metal::float3(0.0), metal::float3(_e25.w));
+    return fs_glassOutput { metal::float4(rgb_1, _e25.w) * _e9 };
 }
 
 
@@ -633,56 +697,56 @@ struct vs_glass_fillOutput {
     metal::float4 position [[position]];
 };
 vertex vs_glass_fillOutput vs_glass_fill(
-  uint vertex_id_1 [[vertex_id]]
+  uint vertex_id_2 [[vertex_id]]
 ) {
-    GlassVarying out_1 = {};
-    metal::float2 corner = metal::float2(static_cast<float>((vertex_id_1 << 1u) & 2u), static_cast<float>(vertex_id_1 & 2u));
-    out_1.position = metal::float4((corner * 2.0) - metal::float2(1.0), 0.0, 1.0);
-    GlassVarying _e20 = out_1;
-    const auto _tmp_1 = _e20;
-    return vs_glass_fillOutput { _tmp_1.position };
+    GlassVarying out = {};
+    metal::float2 corner = metal::float2(static_cast<float>((vertex_id_2 << 1u) & 2u), static_cast<float>(vertex_id_2 & 2u));
+    out.position = metal::float4((corner * 2.0) - metal::float2(1.0), 0.0, 1.0);
+    GlassVarying _e20 = out;
+    const auto _tmp_2 = _e20;
+    return vs_glass_fillOutput { _tmp_2.position };
 }
 
 
 struct fs_glass_blurInput {
 };
 struct fs_glass_blurOutput {
-    metal::float4 member_3 [[color(0)]];
+    metal::float4 member_6 [[color(0)]];
 };
 fragment fs_glass_blurOutput fs_glass_blur(
-  metal::float4 position_2 [[position]]
+  metal::float4 position_4 [[position]]
 , metal::texture2d<float, metal::access::sample> t_glass_scene [[texture(0)]]
 , metal::sampler s_glass [[sampler(0)]]
 , constant GlassBlur& glass_blur [[buffer(0)]]
 ) {
-    const GlassVarying input_1 = { position_2 };
+    const GlassVarying input_3 = { position_4 };
     metal::float4 c = {};
-    metal::float2 p_10 = input_1.position.xy * 2.0;
-    metal::float4 _e6 = glass_blur_tap(p_10, t_glass_scene, s_glass, glass_blur);
+    metal::float2 p_11 = input_3.position.xy * 2.0;
+    metal::float4 _e6 = glass_blur_tap(p_11, t_glass_scene, s_glass, glass_blur);
     c = _e6 * 100.0;
     metal::float4 _e10 = c;
-    metal::float4 _e15 = glass_blur_tap(p_10 + metal::float2(-(1.6666666), 0.0), t_glass_scene, s_glass, glass_blur);
+    metal::float4 _e15 = glass_blur_tap(p_11 + metal::float2(-(1.6666666), 0.0), t_glass_scene, s_glass, glass_blur);
     c = _e10 + (_e15 * 30.0);
     metal::float4 _e19 = c;
-    metal::float4 _e23 = glass_blur_tap(p_10 + metal::float2(1.6666666, 0.0), t_glass_scene, s_glass, glass_blur);
+    metal::float4 _e23 = glass_blur_tap(p_11 + metal::float2(1.6666666, 0.0), t_glass_scene, s_glass, glass_blur);
     c = _e19 + (_e23 * 30.0);
     metal::float4 _e27 = c;
-    metal::float4 _e32 = glass_blur_tap(p_10 + metal::float2(0.0, -(1.6666666)), t_glass_scene, s_glass, glass_blur);
+    metal::float4 _e32 = glass_blur_tap(p_11 + metal::float2(0.0, -(1.6666666)), t_glass_scene, s_glass, glass_blur);
     c = _e27 + (_e32 * 30.0);
     metal::float4 _e36 = c;
-    metal::float4 _e40 = glass_blur_tap(p_10 + metal::float2(0.0, 1.6666666), t_glass_scene, s_glass, glass_blur);
+    metal::float4 _e40 = glass_blur_tap(p_11 + metal::float2(0.0, 1.6666666), t_glass_scene, s_glass, glass_blur);
     c = _e36 + (_e40 * 30.0);
     metal::float4 _e44 = c;
-    metal::float4 _e49 = glass_blur_tap(p_10 + metal::float2(-(1.6666666), -(1.6666666)), t_glass_scene, s_glass, glass_blur);
+    metal::float4 _e49 = glass_blur_tap(p_11 + metal::float2(-(1.6666666), -(1.6666666)), t_glass_scene, s_glass, glass_blur);
     c = _e44 + (_e49 * 9.0);
     metal::float4 _e53 = c;
-    metal::float4 _e57 = glass_blur_tap(p_10 + metal::float2(1.6666666, -(1.6666666)), t_glass_scene, s_glass, glass_blur);
+    metal::float4 _e57 = glass_blur_tap(p_11 + metal::float2(1.6666666, -(1.6666666)), t_glass_scene, s_glass, glass_blur);
     c = _e53 + (_e57 * 9.0);
     metal::float4 _e61 = c;
-    metal::float4 _e65 = glass_blur_tap(p_10 + metal::float2(-(1.6666666), 1.6666666), t_glass_scene, s_glass, glass_blur);
+    metal::float4 _e65 = glass_blur_tap(p_11 + metal::float2(-(1.6666666), 1.6666666), t_glass_scene, s_glass, glass_blur);
     c = _e61 + (_e65 * 9.0);
     metal::float4 _e69 = c;
-    metal::float4 _e72 = glass_blur_tap(p_10 + metal::float2(1.6666666, 1.6666666), t_glass_scene, s_glass, glass_blur);
+    metal::float4 _e72 = glass_blur_tap(p_11 + metal::float2(1.6666666, 1.6666666), t_glass_scene, s_glass, glass_blur);
     c = _e69 + (_e72 * 9.0);
     metal::float4 _e76 = c;
     return fs_glass_blurOutput { _e76 / metal::float4(256.0) };
@@ -696,13 +760,13 @@ metal::int2 naga_f2i32(metal::float2 value) {
 struct fs_glass_copyInput {
 };
 struct fs_glass_copyOutput {
-    metal::float4 member_4 [[color(0)]];
+    metal::float4 member_7 [[color(0)]];
 };
 fragment fs_glass_copyOutput fs_glass_copy(
-  metal::float4 position_3 [[position]]
+  metal::float4 position_5 [[position]]
 , metal::texture2d<float, metal::access::sample> t_glass_scene [[texture(0)]]
 ) {
-    const GlassVarying input_2 = { position_3 };
-    metal::float4 _e6 = t_glass_scene.read(metal::uint2(naga_f2i32(input_2.position.xy)), 0);
+    const GlassVarying input_4 = { position_5 };
+    metal::float4 _e6 = t_glass_scene.read(metal::uint2(naga_f2i32(input_4.position.xy)), 0);
     return fs_glass_copyOutput { _e6 };
 }
