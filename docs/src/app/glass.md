@@ -30,12 +30,12 @@ div()
 
 Start from one of these materials:
 
-| Material | Use it for |
-| --- | --- |
-| `Glass::regular()` | Controls and panels. Text on it stays readable. |
-| `Glass::clear()` | Controls over photos and video. |
-| `Glass::thick()` | Large panels, such as sidebars and dialogs. |
-| `Glass::lens()` | Magnifying glasses and sliders. It doesn't blur. |
+| Material           | Use it for                                       |
+| ------------------ | ------------------------------------------------ |
+| `Glass::regular()` | Controls and panels. Text on it stays readable.  |
+| `Glass::clear()`   | Controls over photos and video.                  |
+| `Glass::thick()`   | Large panels, such as sidebars and dialogs.      |
+| `Glass::lens()`    | Magnifying glasses and sliders. It doesn't blur. |
 
 Then adjust it with methods such as `tint`, `blur_radius`, `refract`, `dispersion`, and
 `glow`, or set the fields of `Glass`. To animate between two materials, use `Glass::lerp`.
@@ -63,24 +63,27 @@ Set `window_background` in `WindowOptions`, or call
 - `Transparent` shows the desktop wherever the window doesn't paint.
 - `Blurred` blurs the desktop there, if the system can.
 
-| Platform | `Blurred` |
-| --- | --- |
-| macOS, Windows | Supported |
-| Wayland | Compositors with `ext-background-effect-v1` or KDE's blur protocol |
-| X11 | Compositors that support `_KDE_NET_WM_BLUR_BEHIND_REGION`, such as KWin |
-| Web | Blurs the page behind the canvas |
-| iOS | Not supported |
+| Platform       | `Blurred`                                                               |
+| -------------- | ----------------------------------------------------------------------- |
+| macOS, Windows | Supported                                                               |
+| Wayland        | Compositors with `ext-background-effect-v1` or KDE's blur protocol      |
+| X11            | Compositors that support `_KDE_NET_WM_BLUR_BEHIND_REGION`, such as KWin |
+| Web            | Blurs the page behind the canvas                                        |
+| iOS            | Not supported                                                           |
 
 Glass in such a window leaves it transparent, but can only bend and blur what
 the window itself paints. Applications can't read the desktop behind them.
 
 ## Keep it fast {#keep-it-fast}
 
-A window without glass costs nothing extra. Glass side by side, such as a row of
-buttons, is drawn together, so many pieces cost little more than one. Such pieces
-don't show each other, and their shadows fall beneath all of them.
+A window without glass is drawn as fast as by the original GPUI, but preparing its
+frames takes 1–2% more processor time.
+
+Glass side by side, such as a row of buttons, is drawn together, so many pieces cost
+little more than one. Such pieces don't show each other, and their shadows fall
+beneath all of them.
 
 Each glass on top of other glass needs another copy of what is beneath it, so
 avoid deep stacks. Large blur radii cost little more than small ones.
 
-[example]: https://github.com/zed-industries/gpui/blob/main/crates/gpui/examples/glass.rs
+[example]: https://github.com/mrsmirkk/gpui-murano/blob/glass/crates/gpui/examples/glass.rs
