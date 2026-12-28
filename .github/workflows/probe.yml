@@ -1,0 +1,35 @@
+# Throwaway: checks that a blurred window blurs on Windows.
+name: Probe
+on:
+  push:
+    branches: ['probe/**']
+permissions:
+  contents: read
+concurrency:
+  group: probe-${{ github.ref }}
+  cancel-in-progress: true
+jobs:
+  windows:
+    name: check ${{ matrix.os }}
+    runs-on: ${{ matrix.os }}
+    timeout-minutes: 40
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [windows-2022, windows-2025]
+    steps:
+      - uses: actions/checkout@93cb6efe18208431cddfb8368fd83d5badbf9bfd # v5.0.1
+        with:
+          persist-credentials: false
+      - uses: ./.github/actions/ci-setup
+      - run: cargo build --locked -p gpui --example glass
+      - if: matrix.os == 'windows-2025'
+        shell: pwsh
+        run: |
+          Set-ItemProperty 'HKLM:\SOFTWARE\Microsoft\Windows\DWM' ForceEffectMode 2 -Type DWord
+          Stop-Process -Name dwm -Force; Start-Sleep 5
+      - shell: pwsh
+        run: .github/scripts/glass/windows.ps1 -Out out
+      - uses: actions/upload-artifact@043fb46d1a93c77aae656e7c1c64a875d1fc6a0a # v7.0.1
+        if: ${{ !cancelled() }}
+        with: { name: 'check-${{ matrix.os }}', retention-days: 7, path: out/ }
