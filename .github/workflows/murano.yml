@@ -137,6 +137,9 @@ jobs:
         run: |
           brew install --quiet cliclick
           cargo build --locked -p gpui --example glass
+          defaults write com.apple.universalaccess reduceTransparency -bool true
+          bash .github/scripts/glass/macos.sh out/window-reduced reduced
+          defaults write com.apple.universalaccess reduceTransparency -bool false
           bash .github/scripts/glass/macos.sh out/window
       - name: Render the scenes
         if: ${{ !cancelled() }}

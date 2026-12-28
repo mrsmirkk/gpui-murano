@@ -1,6 +1,7 @@
 #!/usr/bin/env bash
-# Shows the glass example in a real macOS window and saves screenshots of it.
-# Usage: macos.sh OUTPUT_DIRECTORY
+# Shows the glass example in a real macOS window, saves screenshots of it, and checks what a
+# blurred window shows of what is behind it: a blur, or nothing with "Reduce transparency".
+# Usage: macos.sh OUTPUT_DIRECTORY [reduced]
 set -euo pipefail
 
 mkdir -p "$1"
@@ -24,6 +25,12 @@ trap 'kill "$app" 2>/dev/null || true' EXIT
 sleep 10
 kill -0 "$app"
 screencapture -x "$out/opaque.png"
+# Between the title bar and the title, nothing covers the background.
+save() {
+    screencapture -x "$out/$1.png"
+    screencapture -x -R "$((x + 20)),$((y + 38)),$((width - 40)),6" "$out/strip.png"
+    sips -s format bmp "$out/strip.png" --out "$out/$1.bmp" > /dev/null
+}
 
 # Clicking needs an accessibility permission that the runner may not have.
 bounds=$(osascript -e "tell application \"System Events\" to tell (first process whose unix id is $app) to get {position, size} of window 1" | tr -d ' ') || exit 0
@@ -34,7 +41,25 @@ click() {
     sleep 2
 }
 click $((x + width / 2)) $((y + height - 38))
-screencapture -x "$out/transparent.png"
+save transparent
 click $((x + width / 2 + 150)) $((y + height - 38))
-screencapture -x "$out/blurred.png"
+save blurred
 kill -0 "$app"
+python3 - "$out" "${2:-}" <<'PY'
+import struct, sys
+def measure(name):
+    data = open(f"{sys.argv[1]}/{name}.bmp", "rb").read()
+    start, width, bits = *struct.unpack_from("<I4xi", data, 10), struct.unpack_from("<H", data, 28)[0]
+    row = [data[start + x * bits // 8 + 1] for x in range(width)]
+    edge = max(abs(a - b) for a, b in zip(row, row[4:]))
+    print(f"{name}: sharpest edge {edge}, brightness {sum(row) / width:.0f}")
+    return edge, sum(row) / width
+(sharp, transparent), (edge, blurred) = measure("transparent"), measure("blurred")
+if sharp < 15:
+    sys.exit("The transparent window does not show what is behind it.")
+if edge > sharp / 3:
+    sys.exit("The blurred window shows what is behind it sharply.")
+if (abs(blurred - transparent) > 25) != (sys.argv[2] == "reduced"):
+    sys.exit("The blurred window must show what is behind it, except with reduced transparency.")
+PY
+rm "$out"/*.bmp "$out/strip.png"
