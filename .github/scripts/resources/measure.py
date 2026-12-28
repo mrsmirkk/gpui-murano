@@ -14,7 +14,8 @@ from pathlib import Path
 
 import psutil
 
-gpui, fork, repeats = sys.argv[1], sys.argv[2], int(sys.argv[3])
+gpui, fork = (str(Path(argument).resolve()) for argument in sys.argv[1:3])
+repeats = int(sys.argv[3])
 MEGABYTE = 1024 * 1024
 
 
