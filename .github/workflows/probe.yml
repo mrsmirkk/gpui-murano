@@ -1,0 +1,63 @@
+# Throwaway: which windows Windows blurs.
+name: Probe
+on:
+  push:
+    branches: ['probe/**']
+permissions:
+  contents: read
+concurrency:
+  group: probe-${{ github.ref }}
+  cancel-in-progress: true
+jobs:
+  windows:
+    name: unforced ${{ matrix.os }}
+    runs-on: ${{ matrix.os }}
+    timeout-minutes: 30
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [windows-2022, windows-2025]
+    steps:
+      - uses: actions/checkout@93cb6efe18208431cddfb8368fd83d5badbf9bfd # v5.0.1
+        with:
+          persist-credentials: false
+      - name: Show plain windows
+        shell: powershell
+        run: |
+          New-Item -ItemType Directory -Force out | Out-Null
+          @'
+          using System; using System.Drawing; using System.Runtime.InteropServices; using System.Windows.Forms;
+          class Program {
+              [StructLayout(LayoutKind.Sequential)] struct Accent { public int State, Flags, Color, Animation; }
+              [StructLayout(LayoutKind.Sequential)] struct Data { public int Attribute; public IntPtr Pointer; public IntPtr Size; }
+              [DllImport("user32.dll")] static extern int SetWindowCompositionAttribute(IntPtr window, ref Data data);
+              class Stripes : Form { protected override void OnPaint(PaintEventArgs e) { for (int x = 0; x < Width; x += 40) e.Graphics.FillRectangle((x / 40) % 2 == 0 ? Brushes.Orange : Brushes.White, x, 0, 40, Height); } }
+              class Plain : Form { public int Ex; protected override CreateParams CreateParams { get { CreateParams p = base.CreateParams; p.ExStyle |= Ex; return p; } } public Plain(int ex) { Ex = ex; } }
+              static void SetAccent(Form form, int state, int flags, int color) {
+                  Accent accent = new Accent { State = state, Flags = flags, Color = color };
+                  IntPtr pointer = Marshal.AllocHGlobal(16); Marshal.StructureToPtr(accent, pointer, false);
+                  Data data = new Data { Attribute = 19, Pointer = pointer, Size = (IntPtr)16 };
+                  SetWindowCompositionAttribute(form.Handle, ref data);
+              }
+              static void Later(int ms, Action action) { Timer t = new Timer { Interval = ms }; t.Tick += delegate { t.Stop(); action(); }; t.Start(); }
+              static void Main(string[] args) {
+                  Stripes behind = new Stripes { FormBorderStyle = FormBorderStyle.None, StartPosition = FormStartPosition.Manual, Bounds = new Rectangle(0, 0, 1000, 700), TopMost = true };
+                  behind.Show();
+                  string[] names = { "0-4", "0-2-4", "0-2-0-4", "no bitmap 0-4", "no bitmap 0-2-4", "no bitmap 0-3" };
+                  for (int i = 0; i < names.Length; i++) {
+                      Form form = new Plain(i >= 3 ? 0x200000 : 0) { Text = names[i], StartPosition = FormStartPosition.Manual, Bounds = new Rectangle(20 + 320 * (i % 3), 20 + 330 * (i / 3), 300, 300), TopMost = true, BackColor = Color.Black };
+                      form.Show(); SetAccent(form, 0, 2, 0); int n = i;
+                      if (n == 1 || n == 2 || n == 4) Later(1000, delegate { SetAccent(form, 2, 2, 0); });
+                      if (n == 2) Later(2000, delegate { SetAccent(form, 0, 2, 0); });
+                      Later(3000, delegate { SetAccent(form, n == 5 ? 3 : 4, 0, 0x01000000); });
+                  }
+                  Later(6000, delegate { Bitmap shot = new Bitmap(1000, 700); Graphics.FromImage(shot).CopyFromScreen(0, 0, 0, 0, shot.Size); shot.Save(args[0]); Application.Exit(); });
+                  Application.Run();
+              }
+          }
+          '@ | Set-Content plain.cs
+          & "$env:WINDIR\Microsoft.NET\Framework64\v4.0.30319\csc.exe" /nologo /r:System.Windows.Forms.dll /r:System.Drawing.dll plain.cs
+          .\plain.exe out\plain.png
+      - uses: actions/upload-artifact@043fb46d1a93c77aae656e7c1c64a875d1fc6a0a # v7.0.1
+        if: ${{ !cancelled() }}
+        with: { name: 'unforced-${{ matrix.os }}', retention-days: 7, path: out/ }
