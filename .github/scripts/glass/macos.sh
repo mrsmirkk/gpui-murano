@@ -5,6 +5,19 @@ set -euo pipefail
 
 mkdir -p "$1"
 out="$(cd "$1" && pwd)"
+# Something sharp behind the window, to see whether it is blurred.
+python3 - "$out/behind.png" <<'PY'
+import struct, sys, zlib
+width, height, cell = 1920, 1200, 60
+rows = b"".join(
+    b"\0" + bytes(0x66 if (x // cell + y // cell) % 2 else 0x99 for x in range(width)) for y in range(height)
+)
+chunk = lambda kind, data: struct.pack(">I", len(data)) + kind + data + struct.pack(">I", zlib.crc32(kind + data))
+with open(sys.argv[1], "wb") as image:
+    image.write(b"\x89PNG\r\n\x1a\n" + chunk(b"IHDR", struct.pack(">IIBBBBB", width, height, 8, 0, 0, 0, 0)))
+    image.write(chunk(b"IDAT", zlib.compress(rows)) + chunk(b"IEND", b""))
+PY
+osascript -e "tell application \"System Events\" to tell every desktop to set picture to \"$out/behind.png\"" || true
 ./target/debug/examples/glass > "$out/example.log" 2>&1 &
 app=$!
 trap 'kill "$app" 2>/dev/null || true' EXIT

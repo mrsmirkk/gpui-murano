@@ -17,16 +17,19 @@ enum Scenario {
     Panel,
     BlurPanel,
     Toolbar,
+    /// Without shadows, the glass doesn't reach its neighbors and is drawn at once.
+    ToolbarWithoutShadows,
     Stack,
     FullWindow,
 }
 
 impl Scenario {
-    const ALL: [Self; 6] = [
+    const ALL: [Self; 7] = [
         Self::NoGlass,
         Self::Panel,
         Self::BlurPanel,
         Self::Toolbar,
+        Self::ToolbarWithoutShadows,
         Self::Stack,
         Self::FullWindow,
     ];
@@ -35,7 +38,7 @@ impl Scenario {
         match self {
             Self::NoGlass => 0,
             Self::Panel | Self::BlurPanel | Self::FullWindow => 1,
-            Self::Toolbar => 12,
+            Self::Toolbar | Self::ToolbarWithoutShadows => 12,
             Self::Stack => 5,
         }
     }
@@ -52,16 +55,20 @@ impl Scenario {
                 .glass(glass)
                 .into_any_element()
         };
+        let toolbar = |glass: Glass| {
+            (0..self.glasses())
+                .map(|index| {
+                    let x = 60. + 150. * index as f32;
+                    panel(x, 960., 96., 48., glass)
+                })
+                .collect::<Vec<_>>()
+        };
         match self {
             Self::NoGlass => Vec::new(),
             Self::Panel => vec![panel(760., 390., 400., 300., Glass::regular())],
             Self::BlurPanel => vec![panel(760., 390., 400., 300., Glass::blur(px(12.)))],
-            Self::Toolbar => (0..self.glasses())
-                .map(|index| {
-                    let x = 60. + 150. * index as f32;
-                    panel(x, 960., 96., 48., Glass::regular())
-                })
-                .collect(),
+            Self::Toolbar => toolbar(Glass::regular()),
+            Self::ToolbarWithoutShadows => toolbar(Glass::regular().without_shadow()),
             Self::Stack => (0..self.glasses())
                 .map(|index| {
                     let offset = 40. * index as f32;
@@ -86,6 +93,7 @@ impl fmt::Display for Scenario {
             Self::Panel => "panel",
             Self::BlurPanel => "blur-panel",
             Self::Toolbar => "toolbar-12",
+            Self::ToolbarWithoutShadows => "toolbar-12-without-shadows",
             Self::Stack => "stack-5",
             Self::FullWindow => "full-window-blur",
         })

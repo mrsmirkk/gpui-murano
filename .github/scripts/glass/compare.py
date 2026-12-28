@@ -45,7 +45,6 @@ print("\n## Glass scenes between renderers\n")
 print("| Image | Renderers | Largest difference | Pixels differing by more than 2 |")
 print("| --- | --- | --- | --- |")
 sets = {path.name.removeprefix("fork-"): path for path in root.glob("fork-*")}
-sets |= {path.name: path for path in root.glob("wgpu-*")}
 names = sorted(sets)
 for file in sorted({path.name for name in names for path in sets[name].glob("glass*.png")}):
     for index, first in enumerate(names):

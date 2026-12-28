@@ -28,16 +28,17 @@ jobs:
     uses: ./.github/workflows/native.yml
     with:
       linux: true
-      macos: true
+      # The `macos` job below, since GitHub has few such machines.
+      macos: false
       windows: true
-      macos_intel: true
 
   platform:
     uses: ./.github/workflows/platform.yml
     with:
       linux: true
       web: true
-      ios: true
+      # The `ios` job below runs the same checks with the glass example.
+      ios: false
       freebsd: true
 
   scenes:
@@ -47,7 +48,7 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
-        os: [ubuntu-22.04, macos-15, windows-2022]
+        os: [ubuntu-22.04, windows-2022]
     defaults:
       run:
         shell: bash
@@ -66,13 +67,6 @@ jobs:
       - name: Render the scenes
         if: ${{ !cancelled() }}
         run: cargo run --locked --release -p gpui_visual_tests --features test-support --bin render_scenes -- --out "scenes/fork-$RUNNER_OS"
-      - name: Render the glass scenes with wgpu
-        # Linux always renders with wgpu, and Windows runners have no adapter for it.
-        if: ${{ !cancelled() && runner.os == 'macOS' }}
-        run: cargo run --locked --release -p gpui_visual_tests --features wgpu --bin render_scenes -- --out "scenes/wgpu-$RUNNER_OS" --scene glass_blur --scene glass_materials --scene glass_order
-      - name: Render the scenes with shaders compiled at run time
-        if: ${{ !cancelled() && runner.os == 'macOS' }}
-        run: cargo test --locked --release -p gpui_platform --features test-support,runtime_shaders --test renderer
       - name: Render the scenes of GPUI
         if: ${{ !cancelled() }}
         run: |
@@ -90,7 +84,7 @@ jobs:
 
   compare:
     name: Compare the scenes
-    needs: scenes
+    needs: [scenes, macos]
     if: ${{ !cancelled() }}
     runs-on: ubuntu-24.04
     timeout-minutes: 15
@@ -110,6 +104,89 @@ jobs:
           "$RUNNER_TEMP/venv/bin/pip" install --quiet pillow
           "$RUNNER_TEMP/venv/bin/python" .github/scripts/glass/compare.py scenes | tee -a "$GITHUB_STEP_SUMMARY"
 
+  # GitHub has few Macs, and drops jobs that wait for one for too long, so this does everything.
+  macos:
+    name: macOS (${{ matrix.os }})
+    runs-on: ${{ matrix.os }}
+    timeout-minutes: 150
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [macos-15, macos-26]
+    env:
+      GPUI_TEST_WINDOW_MANAGER: '1'
+    defaults:
+      run:
+        shell: bash
+    steps:
+      - uses: actions/checkout@93cb6efe18208431cddfb8368fd83d5badbf9bfd # v5.0.1
+        with:
+          persist-credentials: false
+          fetch-depth: 0
+      - uses: ./.github/actions/ci-setup
+      - name: Prepare Metal
+        run: xcrun metal --version || { xcodebuild -downloadComponent MetalToolchain; xcrun metal --version; }
+      - name: Run the renderer tests
+        run: cargo test --locked -p gpui_platform --features test-support --test renderer --no-fail-fast
+      - name: Run the renderer tests with shaders compiled at run time
+        if: ${{ !cancelled() }}
+        run: cargo test --locked -p gpui_platform --features test-support,runtime_shaders --test renderer --no-fail-fast
+      - name: Show the example
+        if: ${{ !cancelled() }}
+        run: |
+          brew install --quiet cliclick
+          cargo build --locked -p gpui --example glass
+          bash .github/scripts/glass/macos.sh out/window
+      - name: Render the scenes
+        if: ${{ !cancelled() }}
+        run: |
+          bash crates/gpui_visual_tests/fonts/fetch-cjk-font.sh
+          cargo run --locked --release -p gpui_visual_tests --features test-support --bin render_scenes -- --out "out/scenes/fork-${{ matrix.os }}"
+      - name: Render the scenes of GPUI
+        if: ${{ !cancelled() }}
+        run: |
+          git worktree add --detach gpui-base "$GPUI_BASE"
+          cp crates/gpui_visual_tests/fonts/noto/*.otf gpui-base/crates/gpui_visual_tests/fonts/noto/
+          cd gpui-base
+          CARGO_TARGET_DIR=../target cargo run --locked --release -p gpui_visual_tests --features test-support --bin render_scenes -- --out "../out/scenes/gpui-${{ matrix.os }}"
+      - name: Run the visual tests
+        if: ${{ !cancelled() }}
+        run: cargo test --locked --release -p gpui_visual_tests
+      - name: Measure the cost of glass
+        if: ${{ !cancelled() }}
+        run: |
+          mkdir -p out/cost
+          cargo bench --locked -p gpui_platform --features bench-support --bench glass 2>&1 | tee out/cost/glass.txt
+      - name: Upload the scenes
+        if: ${{ !cancelled() }}
+        uses: actions/upload-artifact@043fb46d1a93c77aae656e7c1c64a875d1fc6a0a # v7.0.1
+        with:
+          name: scenes-${{ matrix.os }}
+          retention-days: 14
+          path: out/scenes/
+      - name: Upload the screenshots and measurements
+        if: ${{ !cancelled() }}
+        uses: actions/upload-artifact@043fb46d1a93c77aae656e7c1c64a875d1fc6a0a # v7.0.1
+        with:
+          name: ${{ matrix.os }}
+          retention-days: 14
+          path: |
+            out/window/
+            out/cost/
+      - uses: taiki-e/install-action@a6b2e2dcd845ddd7f509ce4f3ed3d922b80cc5d9
+        if: ${{ !cancelled() }}
+        with:
+          tool: nextest
+      - name: Run all tests
+        if: ${{ !cancelled() }}
+        env:
+          GPUI_LEAK_DETECTION: '1'
+          RUST_LOG: info
+        run: cargo nextest run --locked --workspace --no-fail-fast --lib --bins --tests -E 'not binary_id(gpui-macros::ui)'
+      - name: Clippy
+        if: ${{ !cancelled() }}
+        run: cargo clippy --locked --workspace --all-targets --all-features -- --deny warnings
+
   windows-on-screen:
     name: Window (${{ matrix.name }})
     runs-on: ${{ matrix.os }}
@@ -122,8 +199,6 @@ jobs:
           - { name: x11-picom, os: ubuntu-24.04, script: linux-x11.sh openbox, packages: xvfb openbox picom feh xdotool x11-utils imagemagick }
           - { name: x11-kwin, os: ubuntu-24.04, script: linux-x11.sh kwin, packages: xvfb kwin-x11 dbus-x11 feh xdotool x11-utils imagemagick }
           - { name: wayland, os: ubuntu-24.04, script: linux-wayland.sh, packages: xvfb xdotool sway grim jq imagemagick }
-          - { name: macos-15, os: macos-15, script: macos.sh }
-          - { name: macos-26, os: macos-26, script: macos.sh }
           - { name: windows-2022, os: windows-2022 }
           - { name: windows-2025, os: windows-2025 }
     defaults:
@@ -143,9 +218,6 @@ jobs:
         run: |
           read -r -a packages <<< "$PACKAGES"
           sudo apt-get install -y --no-install-recommends "${packages[@]}"
-      - name: Install a clicking tool
-        if: runner.os == 'macOS'
-        run: brew install --quiet cliclick
       - run: cargo build --locked -p gpui --example glass
       - name: Show the example
         if: runner.os != 'Windows'
@@ -229,8 +301,7 @@ jobs:
           retention-days: 14
           path: target/ci-ios/
 
-  # Hosted runners have no graphics card: Linux and Windows render on the processor, and macOS
-  # has a virtual one. Compare the scenes of one platform with each other, not platforms.
+  # Hosted runners have no graphics card, so this renders on the processor. Compare the scenes of one platform with each other, not platforms.
   cost:
     name: Cost of glass (${{ matrix.os }})
     runs-on: ${{ matrix.os }}
@@ -238,7 +309,7 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
-        os: [ubuntu-22.04, macos-15, windows-2022]
+        os: [ubuntu-22.04, windows-2022]
     defaults:
       run:
         shell: bash
