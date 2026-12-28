@@ -28,11 +28,11 @@ The crates keep their names, so existing GPUI code works unchanged. Point both d
 
 ```toml
 [dependencies]
-gpui = { git = "https://github.com/mrsmirkk/gpui-murano", tag = "murano-v0.1.0" }
-gpui_platform = { git = "https://github.com/mrsmirkk/gpui-murano", tag = "murano-v0.1.0", features = ["font-kit", "wayland", "x11"] }
+gpui = { git = "https://github.com/mrsmirkk/gpui-murano", tag = "murano-v0.1.1" }
+gpui_platform = { git = "https://github.com/mrsmirkk/gpui-murano", tag = "murano-v0.1.1", features = ["font-kit", "wayland", "x11"] }
 ```
 
-A tag never changes. To follow the latest changes instead, replace `tag = "murano-v0.1.0"` with `branch = "glass"` in both lines.
+A tag never changes. To follow the latest changes instead, replace `tag = "murano-v0.1.1"` with `branch = "glass"` in both lines.
 
 The fork isn't on crates.io: `cargo add gpui` installs the original, without glass. Report problems with glass, blur, or transparency [to the fork](https://github.com/mrsmirkk/gpui-murano/issues), not to GPUI.
 
