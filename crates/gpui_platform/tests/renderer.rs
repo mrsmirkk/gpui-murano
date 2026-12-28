@@ -496,6 +496,55 @@ fn glass_shows_the_glass_beneath_it() -> Result<()> {
 }
 
 #[test]
+fn glass_shadows_do_not_fall_on_the_glass_beside_them() -> Result<()> {
+    let mut renderer = headless_renderer()?;
+    let mut scene = Scene::default();
+    scene.insert_primitive(solid_quad(0., 0., 100., 100., gpui::white()));
+    let mut left = shadowed_glass(10., 30., 36., 40.);
+    left.params.tint = [0., 0., 1., 1.];
+    scene.insert_primitive(left);
+    let mut right = shadowed_glass(54., 30., 36., 40.);
+    right.params.tint = [0., 1., 0., 1.];
+    scene.insert_primitive(right);
+    scene.finish();
+    let image = renderer.render_scene_to_image(&scene, device_size(100, 100))?;
+
+    assert_pixel(&image, 44, 50, BLUE);
+    assert_pixel(&image, 55, 50, GREEN);
+    // Between them, both shadows add up: each lets less than two thirds of the light through.
+    for x in [49, 50] {
+        let [red, green, blue, _] = rgba_pixel(&image, x, 50);
+        assert!((96..=106).contains(&red), "red was {red} at {x}");
+        assert!(red == green && green == blue, "the shadow is colored");
+    }
+    Ok(())
+}
+
+#[test]
+fn glass_fading_in_keeps_the_shadow_beneath_it() -> Result<()> {
+    let mut renderer = headless_renderer()?;
+    let mut scene = Scene::default();
+    scene.insert_primitive(solid_quad(0., 0., 100., 100., gpui::white()));
+    scene.insert_primitive(shadowed_glass(10., 30., 36., 40.));
+    scene.finish();
+    let expected = renderer.render_scene_to_image(&scene, device_size(100, 100))?;
+    let mut scene = Scene::default();
+    scene.insert_primitive(solid_quad(0., 0., 100., 100., gpui::white()));
+    scene.insert_primitive(shadowed_glass(10., 30., 36., 40.));
+    let mut fading = glass(50., 30., 36., 40., 0.);
+    fading.params.opacity = 0.004;
+    scene.insert_primitive(fading);
+    scene.finish();
+    let image = renderer.render_scene_to_image(&scene, device_size(100, 100))?;
+
+    for x in [50, 52, 60] {
+        assert_pixel(&image, x, 50, rgba_pixel(&expected, x, 50));
+    }
+    assert!(rgba_pixel(&expected, 52, 50)[0] < 200, "there is no shadow");
+    Ok(())
+}
+
+#[test]
 fn glass_is_clipped_and_mixed_by_opacity() -> Result<()> {
     let mut renderer = headless_renderer()?;
     let mut scene = Scene::default();
@@ -589,6 +638,16 @@ fn glass(x: f32, y: f32, width: f32, height: f32, blur: f32) -> PaintGlass {
             ..GlassParams::default()
         }),
     }
+}
+
+/// Glass that shows what is behind it as it is, with a shadow around it.
+fn shadowed_glass(x: f32, y: f32, width: f32, height: f32) -> PaintGlass {
+    let mut glass = glass(x, y, width, height, 0.);
+    glass.params.shadow = 1.;
+    glass.params.shadow_radius = 20.;
+    glass.bounds = glass.bounds.dilate(ScaledPixels(42.));
+    glass.content_mask.bounds = glass.bounds;
+    glass
 }
 
 fn device_size(width: i32, height: i32) -> Size<DevicePixels> {

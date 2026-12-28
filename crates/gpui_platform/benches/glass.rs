@@ -17,19 +17,21 @@ enum Scenario {
     Panel,
     BlurPanel,
     Toolbar,
-    /// Without shadows, the glass doesn't reach its neighbors and is drawn at once.
     ToolbarWithoutShadows,
+    /// Buttons side by side, as applications have them.
+    LabelledToolbar,
     Stack,
     FullWindow,
 }
 
 impl Scenario {
-    const ALL: [Self; 7] = [
+    const ALL: [Self; 8] = [
         Self::NoGlass,
         Self::Panel,
         Self::BlurPanel,
         Self::Toolbar,
         Self::ToolbarWithoutShadows,
+        Self::LabelledToolbar,
         Self::Stack,
         Self::FullWindow,
     ];
@@ -38,7 +40,7 @@ impl Scenario {
         match self {
             Self::NoGlass => 0,
             Self::Panel | Self::BlurPanel | Self::FullWindow => 1,
-            Self::Toolbar | Self::ToolbarWithoutShadows => 12,
+            Self::Toolbar | Self::ToolbarWithoutShadows | Self::LabelledToolbar => 12,
             Self::Stack => 5,
         }
     }
@@ -69,6 +71,23 @@ impl Scenario {
             Self::BlurPanel => vec![panel(760., 390., 400., 300., Glass::blur(px(12.)))],
             Self::Toolbar => toolbar(Glass::regular()),
             Self::ToolbarWithoutShadows => toolbar(Glass::regular().without_shadow()),
+            Self::LabelledToolbar => (0..self.glasses())
+                .map(|index| {
+                    div()
+                        .absolute()
+                        .left(px(60. + 104. * index as f32))
+                        .top(px(960.))
+                        .w(px(96.))
+                        .h(px(48.))
+                        .flex()
+                        .items_center()
+                        .justify_center()
+                        .rounded(px(24.))
+                        .glass(Glass::regular())
+                        .child("Button")
+                        .into_any_element()
+                })
+                .collect(),
             Self::Stack => (0..self.glasses())
                 .map(|index| {
                     let offset = 40. * index as f32;
@@ -94,6 +113,7 @@ impl fmt::Display for Scenario {
             Self::BlurPanel => "blur-panel",
             Self::Toolbar => "toolbar-12",
             Self::ToolbarWithoutShadows => "toolbar-12-without-shadows",
+            Self::LabelledToolbar => "toolbar-12-with-labels",
             Self::Stack => "stack-5",
             Self::FullWindow => "full-window-blur",
         })

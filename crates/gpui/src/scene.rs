@@ -1537,15 +1537,71 @@ mod tests {
     }
 
     fn glass(x: f32) -> PaintGlass {
+        let bounds = square(x);
         PaintGlass {
             order: 0,
-            bounds: square(x),
-            content_mask: ContentMask { bounds: square(x) },
+            bounds,
+            content_mask: ContentMask { bounds },
             params: Box::new(GlassParams {
+                center: [bounds.center().x.0, bounds.center().y.0],
+                half_size: [bounds.size.width.0 / 2., bounds.size.height.0 / 2.],
                 magnify: 1.,
                 ..Default::default()
             }),
         }
+    }
+
+    /// Glass whose shadow reaches 8 pixels far.
+    fn shadowed_glass(x: f32) -> PaintGlass {
+        let mut glass = glass(x);
+        glass.bounds = glass.bounds.dilate(ScaledPixels(8.));
+        glass.content_mask.bounds = glass.bounds;
+        glass
+    }
+
+    #[test]
+    fn a_row_of_glass_buttons_is_drawn_at_once() {
+        let mut scene = Scene::default();
+        scene.insert_primitive(quad(0.));
+        for x in [0., 12., 24.] {
+            // The shadow and the label of each button lie within the shadows of its neighbors.
+            scene.insert_primitive(shadowed_glass(x));
+            scene.insert_primitive(underline(x));
+        }
+        assert_eq!(
+            batch_labels(&mut scene),
+            ["quads (1)", "glasses (3)", "underlines (3)"]
+        );
+    }
+
+    #[test]
+    fn glass_is_drawn_after_what_was_painted_beside_it() {
+        // Not on other glass.
+        let mut scene = Scene::default();
+        scene.insert_primitive(shadowed_glass(0.));
+        scene.insert_primitive(quad(12.));
+        scene.insert_primitive(shadowed_glass(24.));
+        assert_eq!(
+            batch_labels(&mut scene),
+            ["glasses (1)", "quads (1)", "glasses (1)"]
+        );
+
+        // On the glass that both are on.
+        let mut scene = Scene::default();
+        let mut panel = glass(0.);
+        panel.params.center = [50., 5.];
+        panel.params.half_size = [50., 5.];
+        panel.bounds.size.width = ScaledPixels(100.);
+        panel.content_mask.bounds = panel.bounds;
+        scene.insert_primitive(panel);
+        scene.insert_primitive(shadowed_glass(0.));
+        scene.insert_primitive(underline(0.));
+        scene.insert_primitive(quad(40.));
+        scene.insert_primitive(shadowed_glass(52.));
+        assert_eq!(
+            batch_labels(&mut scene),
+            ["glasses (1)", "quads (1)", "glasses (2)", "underlines (1)"]
+        );
     }
 
     #[test]
