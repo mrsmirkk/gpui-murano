@@ -1,0 +1,101 @@
+name: Resources
+
+# What this fork needs compared with the GPUI commit that it is based on: memory, processor time
+# and size of a program, and the time of frames. Both are built and run on the same machine.
+on:
+  push:
+    branches: ['resources/**']
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: ${{ github.workflow }}-${{ github.ref }}
+  cancel-in-progress: true
+
+env:
+  CARGO_TERM_COLOR: never
+  CARGO_INCREMENTAL: '0'
+  CARGO_PROFILE_RELEASE_DEBUG: '0'
+  RUST_BACKTRACE: '1'
+  PYTHONUTF8: '1'
+  # The GPUI commit that this fork is based on.
+  GPUI_BASE: dae5f999
+
+jobs:
+  measure:
+    name: ${{ matrix.part }} (${{ matrix.os }})
+    runs-on: ${{ matrix.os }}
+    timeout-minutes: 60
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [ubuntu-24.04, windows-2022]
+        part: [program, frames]
+        include:
+          # GitHub has few such machines.
+          - os: macos-15
+            part: program and frames
+    defaults:
+      run:
+        shell: bash
+    steps:
+      - uses: actions/checkout@93cb6efe18208431cddfb8368fd83d5badbf9bfd # v5.0.1
+        with:
+          persist-credentials: false
+          fetch-depth: 0
+      - uses: ./.github/actions/ci-setup
+      - if: runner.os == 'Linux'
+        uses: ./.github/actions/linux-deps
+      - if: runner.os == 'macOS'
+        run: xcrun metal --version || xcodebuild -downloadComponent MetalToolchain
+      - name: Check out GPUI
+        run: |
+          git worktree add --detach gpui-base "$GPUI_BASE"
+          mkdir -p out
+      - name: Build the program with both
+        if: contains(matrix.part, 'program')
+        run: |
+          extension=$([[ "$RUNNER_OS" == Windows ]] && echo .exe || true)
+          for tree in gpui-base .; do
+            cp -r .github/scripts/resources/app "$tree/crates/gpui/examples/resources"
+            mv "$tree/crates/gpui/examples/resources/no_glass.rs" "$RUNNER_TEMP/no_glass.rs"
+          done
+          cp "$RUNNER_TEMP/no_glass.rs" gpui-base/crates/gpui/examples/resources/glass.rs
+          (cd gpui-base && CARGO_TARGET_DIR=../target cargo build --locked --release -p gpui --example resources)
+          cp "target/release/examples/resources$extension" "out/gpui$extension"
+          cargo build --locked --release -p gpui --example resources
+          cp "target/release/examples/resources$extension" "out/fork$extension"
+      - name: Measure the program
+        if: contains(matrix.part, 'program')
+        run: |
+          python3 -m venv "$RUNNER_TEMP/venv" 2>/dev/null || python -m venv "$RUNNER_TEMP/venv"
+          python=$(ls "$RUNNER_TEMP"/venv/bin/python "$RUNNER_TEMP"/venv/Scripts/python.exe 2>/dev/null | head -1)
+          "$python" -m pip install --quiet psutil
+          extension=$([[ "$RUNNER_OS" == Windows ]] && echo .exe || true)
+          display=()
+          if [[ "$RUNNER_OS" == Linux ]]; then
+            sudo apt-get install --yes --quiet xvfb openbox mesa-vulkan-drivers > /dev/null
+            export XDG_SESSION_TYPE=x11 LIBGL_ALWAYS_SOFTWARE=1
+            display=(xvfb-run --auto-servernum --server-args='-screen 0 1600x1000x24')
+          fi
+          "${display[@]}" "$python" .github/scripts/resources/measure.py "out/gpui$extension" "out/fork$extension" 3 > out/program.md
+          cat out/program.md | tee -a "$GITHUB_STEP_SUMMARY"
+      - name: Measure frames
+        if: ${{ !cancelled() && contains(matrix.part, 'frames') }}
+        run: |
+          for round in 1 2; do
+            for tree in gpui-base .; do
+              name=$([[ "$tree" == . ]] && echo fork || echo gpui)
+              (cd "$tree" && CARGO_TARGET_DIR="$GITHUB_WORKSPACE/target" cargo bench --locked -p gpui_platform --features bench-support --bench realistic_ui) > "out/frames-$name-$round.txt" 2>&1 || { tail -50 "out/frames-$name-$round.txt"; exit 1; }
+            done
+          done
+      - uses: actions/upload-artifact@043fb46d1a93c77aae656e7c1c64a875d1fc6a0a # v7.0.1
+        if: ${{ !cancelled() }}
+        with:
+          name: resources-${{ matrix.part }}-${{ matrix.os }}
+          retention-days: 14
+          path: |
+            out/*.md
+            out/*.txt

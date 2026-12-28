@@ -1,8 +1,8 @@
 name: Murano
 
-# Everything that GPUI checks on Linux, macOS, Windows and the web, and what this fork adds: that scenes without
-# glass render exactly as in GPUI, that glass renders the same on every platform, how the glass
-# example looks in real windows, and what glass costs.
+# Everything that GPUI checks on Linux, macOS, Windows and the web, and what this fork adds: that
+# scenes without glass render exactly as in GPUI, that glass renders the same on every platform,
+# how the glass example looks in real windows, and what glass costs.
 on:
   push:
     branches: [glass, 'ci/**']
