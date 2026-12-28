@@ -67,7 +67,8 @@ jobs:
         if: ${{ !cancelled() }}
         run: cargo run --locked --release -p gpui_visual_tests --features test-support --bin render_scenes -- --out "scenes/fork-$RUNNER_OS"
       - name: Render the glass scenes with wgpu
-        if: ${{ !cancelled() && runner.os != 'Linux' }}
+        # Linux always renders with wgpu, and Windows runners have no adapter for it.
+        if: ${{ !cancelled() && runner.os == 'macOS' }}
         run: cargo run --locked --release -p gpui_visual_tests --features wgpu --bin render_scenes -- --out "scenes/wgpu-$RUNNER_OS" --scene glass_blur --scene glass_materials --scene glass_order
       - name: Render the scenes with shaders compiled at run time
         if: ${{ !cancelled() && runner.os == 'macOS' }}
@@ -119,7 +120,7 @@ jobs:
         include:
           # Mesa on Ubuntu 22.04 shows nothing in Xvfb, even without glass.
           - { name: x11-picom, os: ubuntu-24.04, script: linux-x11.sh openbox, packages: xvfb openbox picom feh xdotool x11-utils imagemagick }
-          - { name: x11-kwin, os: ubuntu-24.04, script: linux-x11.sh kwin, packages: xvfb kwin-x11 dbus feh xdotool x11-utils imagemagick }
+          - { name: x11-kwin, os: ubuntu-24.04, script: linux-x11.sh kwin, packages: xvfb kwin-x11 dbus-x11 feh xdotool x11-utils imagemagick }
           - { name: wayland, os: ubuntu-24.04, script: linux-wayland.sh, packages: xvfb xdotool sway grim jq imagemagick }
           - { name: macos-15, os: macos-15, script: macos.sh }
           - { name: macos-26, os: macos-26, script: macos.sh }

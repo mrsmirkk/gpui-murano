@@ -21,7 +21,12 @@ case "$manager" in
         picom --backend xrender --config /dev/null &
         ;;
     kwin)
-        KWIN_COMPOSE=O2 dbus-run-session kwin_x11 --replace > "$out/kwin.log" 2>&1 &
+        # KWin leaves blur off when it renders on the processor.
+        XDG_CONFIG_HOME="$(mktemp -d)"
+        export XDG_CONFIG_HOME
+        printf '[Plugins]\nblurEnabled=true\n[Compositing]\nBackend=OpenGL\n' > "$XDG_CONFIG_HOME/kwinrc"
+        eval "$(dbus-launch --sh-syntax)"
+        KWIN_COMPOSE=O2 kwin_x11 --replace > "$out/kwin.log" 2>&1 &
         ;;
 esac
 sleep 5
@@ -57,6 +62,11 @@ click $((WIDTH / 2)) $((HEIGHT - 38))
 import -window root "$out/transparent.png"
 click $((WIDTH / 2 + 150)) $((HEIGHT - 38))
 import -window root "$out/blurred.png"
+if [[ "$manager" == kwin ]]; then
+    dbus-send --session --print-reply --dest=org.kde.KWin /Effects org.freedesktop.DBus.Properties.Get \
+        string:org.kde.kwin.Effects string:loadedEffects | tee "$out/effects.txt" || true
+    dbus-send --session --print-reply --dest=org.kde.KWin /KWin org.kde.KWin.supportInformation > "$out/kwin-support.txt" || true
+fi
 property | tee -a "$out/blur-property.txt"
 if ! property | grep -Eq '= [0-9]+, [0-9]+, [0-9]+, [0-9]+$'; then
     echo 'A blurred window does not ask for blur.' >&2
