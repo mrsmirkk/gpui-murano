@@ -1,0 +1,108 @@
+# Throwaway: do plain Windows windows blur here, and does the example under KWin on Wayland?
+name: Probe
+on:
+  push:
+    branches: ['probe/**']
+permissions:
+  contents: read
+concurrency:
+  group: probe-${{ github.ref }}
+  cancel-in-progress: true
+jobs:
+  windows:
+    name: plain ${{ matrix.os }}
+    runs-on: ${{ matrix.os }}
+    timeout-minutes: 15
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [windows-2022, windows-2025]
+    steps:
+      - name: Show plain windows
+        shell: powershell
+        run: |
+          New-Item -ItemType Directory -Force out | Out-Null
+          $key = 'HKCU:\Software\Microsoft\Windows\CurrentVersion\Themes\Personalize'
+          Get-ItemProperty $key -ErrorAction SilentlyContinue | Format-List EnableTransparency, AppsUseLightTheme, SystemUsesLightTheme
+          Get-CimInstance Win32_VideoController | Format-List Name, DriverVersion
+          [Environment]::OSVersion.Version
+          Get-ItemProperty 'HKCU:\Control Panel\Desktop' | Format-List UserPreferencesMask
+          @'
+          using System; using System.Drawing; using System.Runtime.InteropServices; using System.Windows.Forms; using System.Threading;
+          class Program {
+              [StructLayout(LayoutKind.Sequential)] struct Accent { public int State, Flags, Color, Animation; }
+              [StructLayout(LayoutKind.Sequential)] struct Data { public int Attribute; public IntPtr Pointer; public IntPtr Size; }
+              [StructLayout(LayoutKind.Sequential)] struct Margins { public int L, R, T, B; }
+              [DllImport("user32.dll")] static extern int SetWindowCompositionAttribute(IntPtr window, ref Data data);
+              [DllImport("dwmapi.dll")] static extern int DwmSetWindowAttribute(IntPtr window, int attribute, ref int value, int size);
+              [DllImport("dwmapi.dll")] static extern int DwmExtendFrameIntoClientArea(IntPtr window, ref Margins margins);
+              class Stripes : Form { protected override void OnPaint(PaintEventArgs e) { for (int x = 0; x < Width; x += 40) e.Graphics.FillRectangle((x / 40) % 2 == 0 ? Brushes.Orange : Brushes.White, x, 0, 40, Height); } }
+              static void SetAccent(Form form, int state, int flags, int color) {
+                  Accent accent = new Accent { State = state, Flags = flags, Color = color };
+                  IntPtr pointer = Marshal.AllocHGlobal(Marshal.SizeOf(accent)); Marshal.StructureToPtr(accent, pointer, false);
+                  Data data = new Data { Attribute = 19, Pointer = pointer, Size = (IntPtr)Marshal.SizeOf(accent) };
+                  Console.WriteLine(form.Text + ": " + SetWindowCompositionAttribute(form.Handle, ref data));
+              }
+              static void SetBackdrop(Form form, int kind) {
+                  Margins margins = new Margins { L = -1, R = -1, T = -1, B = -1 };
+                  Console.WriteLine(form.Text + ": frame " + DwmExtendFrameIntoClientArea(form.Handle, ref margins) + " backdrop " + DwmSetWindowAttribute(form.Handle, 38, ref kind, 4));
+              }
+              static void Main(string[] args) {
+                  Stripes behind = new Stripes { FormBorderStyle = FormBorderStyle.None, StartPosition = FormStartPosition.Manual, Bounds = new Rectangle(0, 0, 1000, 700), TopMost = true };
+                  behind.Show();
+                  string[] names = { "accent 2 transparent", "accent 3 blur", "accent 4 acrylic", "accent 4 half tint", "backdrop 3 acrylic", "backdrop 2 mica" };
+                  for (int i = 0; i < names.Length; i++) {
+                      Form form = new Form { Text = names[i], StartPosition = FormStartPosition.Manual, Bounds = new Rectangle(20 + 320 * (i % 3), 20 + 330 * (i / 3), 300, 300), TopMost = true, BackColor = Color.Black };
+                      form.Show(); form.Activate();
+                      if (i == 0) SetAccent(form, 2, 2, 0); if (i == 1) SetAccent(form, 3, 0, 0); if (i == 2) SetAccent(form, 4, 0, 0x01000000); if (i == 3) SetAccent(form, 4, 0, unchecked((int)0x80FFFFFF));
+                      if (i == 4) SetBackdrop(form, 3); if (i == 5) SetBackdrop(form, 2);
+                  }
+                  System.Windows.Forms.Timer timer = new System.Windows.Forms.Timer { Interval = 4000 };
+                  timer.Tick += delegate {
+                      Bitmap shot = new Bitmap(1000, 700); Graphics.FromImage(shot).CopyFromScreen(0, 0, 0, 0, shot.Size); shot.Save(args[0]); Application.Exit();
+                  };
+                  timer.Start(); Application.Run();
+              }
+          }
+          '@ | Set-Content plain.cs
+          & "$env:WINDIR\Microsoft.NET\Framework64\v4.0.30319\csc.exe" /nologo /r:System.Windows.Forms.dll /r:System.Drawing.dll plain.cs
+          .\plain.exe out\as-is.png
+          Set-ItemProperty $key EnableTransparency 1 -Type DWord
+          New-Item 'HKCU:\Software\Microsoft\Windows\DWM' -Force -ErrorAction SilentlyContinue | Out-Null
+          Set-ItemProperty 'HKLM:\SOFTWARE\Microsoft\Windows\DWM' ForceEffectMode 2 -Type DWord
+          .\plain.exe out\transparency-on.png
+          Stop-Process -Name dwm -Force; Start-Sleep 5
+          .\plain.exe out\dwm-restarted.png
+      - uses: actions/upload-artifact@043fb46d1a93c77aae656e7c1c64a875d1fc6a0a # v7.0.1
+        if: ${{ !cancelled() }}
+        with: { name: 'plain-${{ matrix.os }}', retention-days: 7, path: out/ }
+  kwin-wayland:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@93cb6efe18208431cddfb8368fd83d5badbf9bfd # v5.0.1
+        with:
+          persist-credentials: false
+      - uses: ./.github/actions/ci-setup
+      - uses: ./.github/actions/linux-deps
+      - run: sudo apt-get install -y --no-install-recommends xvfb kwin-wayland kwin-wayland-backend-x11 dbus-x11 feh xdotool x11-utils imagemagick wayland-utils || sudo apt-get install -y --no-install-recommends xvfb kwin-wayland dbus-x11 feh xdotool x11-utils imagemagick wayland-utils
+      - run: cargo build --locked -p gpui --example glass
+      - name: Show the example under KWin
+        run: |
+          out="$PWD/out"; mkdir -p "$out"
+          export DISPLAY=:98 LIBGL_ALWAYS_SOFTWARE=1 XDG_RUNTIME_DIR="$(mktemp -d)" XDG_CONFIG_HOME="$(mktemp -d)"
+          chmod 700 "$XDG_RUNTIME_DIR"; unset WAYLAND_DISPLAY
+          Xvfb "$DISPLAY" -screen 0 1280x900x24 +extension GLX -noreset & sleep 2
+          printf '[Plugins]\nblurEnabled=true\n[Compositing]\nBackend=OpenGL\n' > "$XDG_CONFIG_HOME/kwinrc"
+          eval "$(dbus-launch --sh-syntax)"
+          KWIN_COMPOSE=O2 kwin_wayland --x11-display "$DISPLAY" --width 1280 --height 900 --socket wayland-test --no-lockscreen > "$out/kwin.log" 2>&1 &
+          sleep 6
+          export WAYLAND_DISPLAY=wayland-test
+          wayland-info > "$out/globals.txt" || true; grep -iE 'blur|background_effect' "$out/globals.txt" || echo 'no blur global'
+          RUST_LOG=debug ./target/debug/examples/glass > "$out/example.log" 2>&1 & app=$!
+          sleep 8; import -window root "$out/opaque.png"
+          dbus-send --session --print-reply --dest=org.kde.KWin /KWin org.kde.KWin.supportInformation > "$out/kwin-support.txt" || true
+          kill -0 "$app"
+      - uses: actions/upload-artifact@043fb46d1a93c77aae656e7c1c64a875d1fc6a0a # v7.0.1
+        if: ${{ !cancelled() }}
+        with: { name: kwin-wayland, retention-days: 7, path: out/ }
