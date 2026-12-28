@@ -1,6 +1,7 @@
 #![cfg(any(target_os = "macos", target_os = "ios"))]
 //! Metal rendering for GPUI on macOS and iOS.
 
+mod glass;
 mod metal_atlas;
 mod metal_renderer;
 

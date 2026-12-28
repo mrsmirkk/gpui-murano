@@ -22,6 +22,7 @@
 # App Features
 
 - [Accessibility](./app/accessibility.md)
+- [Glass, Blur, and Transparency](./app/glass.md)
 
 # Platform Support
 

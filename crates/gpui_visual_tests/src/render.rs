@@ -3,8 +3,8 @@ use std::{borrow::Cow, fs};
 use anyhow::{Context as _, Result};
 use gpui::{
     AnyView, AnyWindowHandle, AppContext as _, Context, Entity, FontFallbacks, IntoElement,
-    ParentElement as _, Pixels, Point, Render, StyleRefinement, Styled as _, TestAppContext,
-    Window, div, px, size,
+    ParentElement as _, Pixels, PlatformHeadlessRenderer, Point, Render, StyleRefinement,
+    Styled as _, TestAppContext, Window, div, px, size,
 };
 use image::RgbaImage;
 
@@ -120,6 +120,16 @@ impl Default for RenderOptions {
     }
 }
 
+/// The platform's renderer, or wgpu with the `wgpu` feature.
+fn headless_renderer() -> Result<Option<Box<dyn PlatformHeadlessRenderer>>> {
+    #[cfg(feature = "wgpu")]
+    return Ok(Some(Box::new(
+        gpui_renderer_wgpu::WgpuHeadlessRenderer::new()?,
+    )));
+    #[cfg(not(feature = "wgpu"))]
+    gpui_platform::current_headless_renderer()
+}
+
 /// Renders scenes with the platform's text system and headless renderer.
 pub struct SceneRenderer {
     cx: TestAppContext,
@@ -128,11 +138,10 @@ pub struct SceneRenderer {
 impl SceneRenderer {
     /// Creates a renderer, or fails if this platform has no headless renderer.
     pub fn new() -> Result<Self> {
-        gpui_platform::current_headless_renderer()?
-            .context("this platform has no headless renderer")?;
+        headless_renderer()?.context("this platform has no headless renderer")?;
         let cx = TestAppContext::builder()
             .with_text_system(gpui_platform::current_text_system())
-            .with_renderer_factory(gpui_platform::current_headless_renderer)
+            .with_renderer_factory(headless_renderer)
             .build();
         cx.text_system().add_fonts(bundled_fonts()?)?;
         Ok(Self { cx })

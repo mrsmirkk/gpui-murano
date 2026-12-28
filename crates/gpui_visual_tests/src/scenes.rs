@@ -1,5 +1,6 @@
 mod composite;
 mod draw_order;
+mod glass;
 mod images;
 mod path_geometry;
 mod primitives;
@@ -71,6 +72,9 @@ pub fn catalog() -> Vec<SceneSpec> {
         text::text_wrap(),
         text::text_decorations(),
         text::text_scripts(),
+        glass::glass_blur().with_variants(LIGHT_INTERFACE),
+        glass::glass_materials().with_variants(LIGHT_INTERFACE),
+        glass::glass_order().with_variants(LIGHT_INTERFACE),
         composite::kitchen_sink().with_variants(INTERFACE),
         composite::layout().with_variants(LIGHT_INTERFACE),
         composite::lists_scrolled().with_variants(LIGHT_INTERFACE),

@@ -8,10 +8,10 @@ use std::borrow::Cow;
 use anyhow::{Context as _, Result};
 use gpui::{
     AtlasKey, AtlasTile, Background, BgraImage, BorderStyle, Bounds, ColorSpace, ContentMask,
-    Corners, DevicePixels, Edges, Hsla, ImageId, MonochromeSprite, PlatformAtlas,
-    PlatformHeadlessRenderer, Point, PolychromeSprite, Quad, RenderImageParams, RenderSvgParams,
-    ScaledPixels, Scene, SharedString, Size, TransformationMatrix, linear_color_stop,
-    linear_gradient,
+    Corners, DevicePixels, Edges, GlassParams, Hsla, ImageId, MonochromeSprite, PaintGlass,
+    PlatformAtlas, PlatformHeadlessRenderer, Point, PolychromeSprite, Quad, RenderImageParams,
+    RenderSvgParams, ScaledPixels, Scene, SharedString, Size, TransformationMatrix,
+    linear_color_stop, linear_gradient,
 };
 
 /// Channels may differ by this much from the expected value, so the assertions hold across
@@ -425,6 +425,170 @@ fn tiny_tile_churn_does_not_overlap_a_live_tile() -> Result<()> {
         (keeper.texture_id, keeper.bounds.origin)
     );
     Ok(())
+}
+
+#[test]
+fn glass_blurs_what_is_beneath_it() -> Result<()> {
+    let mut renderer = headless_renderer()?;
+    let mut scene = red_and_blue_halves();
+    scene.insert_primitive(glass(20., 20., 60., 60., 6.));
+    scene.finish();
+    let image = renderer.render_scene_to_image(&scene, device_size(100, 100))?;
+
+    // The edge between the halves is soft inside of the glass and sharp outside of it.
+    assert_pixel(&image, 48, 10, RED);
+    assert_pixel(&image, 51, 10, BLUE);
+    let [red, green, blue, alpha] = rgba_pixel(&image, 48, 50);
+    assert!((110..180).contains(&red), "red was {red}");
+    assert!((80..150).contains(&blue), "blue was {blue}");
+    assert!(green <= TOLERANCE, "green was {green}");
+    assert_eq!(alpha, 255);
+    // Blurring neither shifts nor darkens the picture.
+    assert_pixel(&image, 24, 50, RED);
+    assert_pixel(&image, 76, 50, BLUE);
+    let [mirrored_red, _, mirrored_blue, _] = rgba_pixel(&image, 51, 50);
+    assert!(red.abs_diff(mirrored_blue) <= TOLERANCE);
+    assert!(blue.abs_diff(mirrored_red) <= TOLERANCE);
+    Ok(())
+}
+
+#[test]
+fn glass_does_not_show_what_is_drawn_after_it() -> Result<()> {
+    let mut renderer = headless_renderer()?;
+    let mut scene = red_and_blue_halves();
+    scene.insert_primitive(glass(20., 20., 60., 60., 6.));
+    scene.insert_primitive(solid_quad(40., 40., 20., 20., gpui::rgb(0x00ff00).into()));
+    scene.finish();
+    let image = renderer.render_scene_to_image(&scene, device_size(100, 100))?;
+
+    // An opaque quad could be drawn early, but not beneath the glass.
+    for (x, y) in [(40, 40), (50, 50), (59, 59)] {
+        assert_pixel(&image, x, y, GREEN);
+    }
+    // It doesn't bleed into the glass around it either.
+    for (x, y) in [(37, 50), (62, 50), (50, 37), (50, 62)] {
+        let [_, green, _, _] = rgba_pixel(&image, x, y);
+        assert!(green <= TOLERANCE, "green was {green} at {x}, {y}");
+    }
+    Ok(())
+}
+
+#[test]
+fn glass_shows_the_glass_beneath_it() -> Result<()> {
+    let mut renderer = headless_renderer()?;
+    let mut scene = Scene::default();
+    scene.insert_primitive(solid_quad(0., 0., 100., 100., gpui::white()));
+    let mut lower = glass(10., 30., 50., 40., 0.);
+    lower.params.tint = [0., 0., 1., 1.];
+    scene.insert_primitive(lower);
+    scene.insert_primitive(glass(40., 10., 50., 80., 6.));
+    scene.finish();
+    let image = renderer.render_scene_to_image(&scene, device_size(100, 100))?;
+
+    assert_pixel(&image, 20, 50, BLUE);
+    assert_pixel(&image, 5, 50, WHITE);
+    // The right edge of the lower glass at 60 is soft where the upper one covers it.
+    let [red, _, blue, _] = rgba_pixel(&image, 60, 50);
+    assert!((80..180).contains(&red), "red was {red}");
+    assert_eq!(blue, 255);
+    assert_pixel(&image, 85, 50, WHITE);
+    Ok(())
+}
+
+#[test]
+fn glass_is_clipped_and_mixed_by_opacity() -> Result<()> {
+    let mut renderer = headless_renderer()?;
+    let mut scene = Scene::default();
+    scene.insert_primitive(solid_quad(0., 0., 100., 100., gpui::red()));
+    let mut clipped = glass(10., 10., 80., 30., 0.);
+    clipped.params.tint = [0., 0., 1., 1.];
+    clipped.content_mask.bounds.size.width = ScaledPixels(40.);
+    scene.insert_primitive(clipped);
+    let mut translucent = glass(10., 60., 80., 30., 0.);
+    translucent.params.tint = [0., 0., 1., 1.];
+    translucent.params.opacity = 0.5;
+    scene.insert_primitive(translucent);
+    scene.finish();
+    let image = renderer.render_scene_to_image(&scene, device_size(100, 100))?;
+
+    let clip = 9 + 40;
+    assert_pixel(&image, clip - 2, 25, BLUE);
+    assert_pixel(&image, clip + 1, 25, RED);
+    assert_pixel(&image, 50, 75, [128, 0, 128, 255]);
+    Ok(())
+}
+
+#[test]
+fn glass_keeps_the_background_transparent() -> Result<()> {
+    let mut renderer = headless_renderer()?;
+    let mut empty = Scene::default();
+    empty.finish();
+    let empty = renderer.render_scene_to_image(&empty, device_size(100, 100))?;
+    let mut scene = Scene::default();
+    scene.insert_primitive(solid_quad(0., 0., 100., 30., gpui::red().opacity(0.5)));
+    scene.insert_primitive(glass(10., 10., 80., 80., 0.));
+    scene.finish();
+    let image = renderer.render_scene_to_image(&scene, device_size(100, 100))?;
+
+    // Neither the background nor what is half transparent gets more opaque through glass.
+    assert_pixel(&image, 50, 70, rgba_pixel(&empty, 50, 70));
+    assert_pixel(&image, 50, 20, rgba_pixel(&image, 5, 20));
+    Ok(())
+}
+
+#[test]
+fn drawing_glass_leaves_no_trace_in_later_frames() -> Result<()> {
+    let mut renderer = headless_renderer()?;
+    let mut plain = red_and_blue_halves();
+    plain.finish();
+    let expected = renderer.render_scene_to_image(&plain, device_size(100, 100))?;
+    for size in [100, 60, 140] {
+        let mut scene = red_and_blue_halves();
+        scene.insert_primitive(glass(10., 10., 40., 40., 6.));
+        scene.finish();
+        renderer.render_scene_to_image(&scene, device_size(size, size))?;
+    }
+    let actual = renderer.render_scene_to_image(&plain, device_size(100, 100))?;
+    for (x, y) in [(5, 5), (30, 30), (49, 30), (50, 30), (90, 90)] {
+        assert_eq!(rgba_pixel(&actual, x, y), rgba_pixel(&expected, x, y));
+    }
+    Ok(())
+}
+
+/// A scene of 100 by 100 pixels that is red on the left and blue on the right.
+fn red_and_blue_halves() -> Scene {
+    let mut scene = Scene::default();
+    scene.insert_primitive(solid_quad(0., 0., 50., 100., gpui::red()));
+    scene.insert_primitive(solid_quad(50., 0., 50., 100., gpui::blue()));
+    scene
+}
+
+/// Glass that only blurs, by a kernel of `blur` pixels. Like all glass, it draws one pixel beyond
+/// its shape.
+fn glass(x: f32, y: f32, width: f32, height: f32, blur: f32) -> PaintGlass {
+    let bounds = solid_quad(x - 1., y - 1., width + 2., height + 2., gpui::black()).bounds;
+    let half_size = [width / 2., height / 2.];
+    PaintGlass {
+        order: 0,
+        bounds,
+        content_mask: ContentMask { bounds },
+        params: Box::new(GlassParams {
+            center: [x + half_size[0], y + half_size[1]],
+            half_size,
+            edge_blur: 1.,
+            power: 2.,
+            scale: 1.,
+            blur,
+            magnify: 1.,
+            opacity: 1.,
+            range_high: 1.,
+            saturation: 1.,
+            shadow_radius: 1.,
+            glow_radius: 1.,
+            light: [0., -1.],
+            ..GlassParams::default()
+        }),
+    }
 }
 
 fn device_size(width: i32, height: i32) -> Size<DevicePixels> {

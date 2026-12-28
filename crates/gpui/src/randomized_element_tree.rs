@@ -38,6 +38,7 @@ pub struct PrimitiveCounts {
     pub subpixel_sprites: usize,
     pub polychrome_sprites: usize,
     pub surfaces: usize,
+    pub glasses: usize,
     pub native_views: usize,
 }
 
@@ -53,6 +54,7 @@ impl PrimitiveCounts {
             subpixel_sprites,
             polychrome_sprites,
             surfaces,
+            glasses,
             native_views,
         } = self;
         quads
@@ -63,6 +65,7 @@ impl PrimitiveCounts {
             + subpixel_sprites
             + polychrome_sprites
             + surfaces
+            + glasses
             + native_views
     }
 }
@@ -92,6 +95,7 @@ impl crate::Scene {
             subpixel_sprites: self.subpixel_sprites.len(),
             polychrome_sprites: self.polychrome_sprites.len(),
             surfaces: self.surfaces.len(),
+            glasses: self.glasses.len(),
             native_views: self.native_views.len(),
         }
     }

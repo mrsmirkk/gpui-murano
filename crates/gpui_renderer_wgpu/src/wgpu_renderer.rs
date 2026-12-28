@@ -1,3 +1,4 @@
+use crate::glass::{GlassRenderer, blurred_format};
 use crate::{CompositorGpuHint, DeviceErrorState, WgpuAtlas, WgpuContext};
 use anyhow::{Context as _, Result};
 use bytemuck::{Pod, Zeroable};
@@ -65,12 +66,12 @@ struct GlobalParams {
     path_paint_base: u32,
     path_curve_base: u32,
     depth_scale: f32,
-    quad_count: u32,
+    opaque_quad_count: u32,
     premultiplied_alpha: u32,
     pad: u32,
 }
 
-const DEPTH_FORMAT: wgpu::TextureFormat = wgpu::TextureFormat::Depth32Float;
+pub(crate) const DEPTH_FORMAT: wgpu::TextureFormat = wgpu::TextureFormat::Depth32Float;
 
 struct DepthTexture {
     texture: wgpu::Texture,
@@ -225,8 +226,10 @@ struct WgpuRendererCore {
     transient_attachments: bool,
     adapter_info: wgpu::AdapterInfo,
     depth_texture: Option<DepthTexture>,
-    /// The format the pipelines draw into, for creating offscreen render targets.
-    #[cfg(all(not(target_family = "wasm"), any(test, feature = "headless-renderer")))]
+    /// Created with the first scene that has glass.
+    glass: Option<GlassRenderer>,
+    blurred_format: wgpu::TextureFormat,
+    /// The format the pipelines draw into, for creating other render targets.
     target_format: wgpu::TextureFormat,
     max_texture_size: u32,
 }
@@ -1393,7 +1396,8 @@ impl WgpuRendererCore {
             transient_attachments: context.supports_transient_attachments(),
             adapter_info: context.adapter.get_info(),
             depth_texture: None,
-            #[cfg(all(not(target_family = "wasm"), any(test, feature = "headless-renderer")))]
+            glass: None,
+            blurred_format: blurred_format(&context.adapter),
             target_format,
             max_texture_size,
         }
@@ -1408,10 +1412,8 @@ impl WgpuRendererCore {
         surface_format: wgpu::TextureFormat,
         alpha_mode: wgpu::CompositeAlphaMode,
     ) {
-        #[cfg(all(not(target_family = "wasm"), any(test, feature = "headless-renderer")))]
-        {
-            self.target_format = surface_format;
-        }
+        self.target_format = surface_format;
+        self.glass = None;
         self.resources.pipelines = Self::create_pipelines(
             &self.resources.device,
             &self.resources.bind_group_layouts,
@@ -1491,12 +1493,13 @@ impl WgpuRendererCore {
                 )
             })?;
         let depth_scale = quad_depth_scale(scene.quads.len());
+        let opaque_quad_count = scene.quads_beneath_glass();
         let globals = GlobalParams {
             viewport_size: [size.width.0 as f32, size.height.0 as f32],
             path_paint_base: instance_bindings.path_tiles.paint_base,
             path_curve_base: instance_bindings.path_tiles.curve_base,
             depth_scale,
-            quad_count: scene.quads.len() as u32,
+            opaque_quad_count: opaque_quad_count as u32,
             premultiplied_alpha: self.resources().pipelines.premultiplied_alpha as u32,
             pad: 0,
         };
@@ -1507,6 +1510,9 @@ impl WgpuRendererCore {
         );
         self.prepare_texture_bind_groups(scene);
         self.ensure_depth_texture(size);
+        let glass_target = self.prepare_glass(scene, size);
+        // Frames without glass are drawn to the output at once.
+        let main_view = glass_target.as_ref().unwrap_or(frame_view);
         let depth_view = &self
             .depth_texture
             .as_ref()
@@ -1525,39 +1531,20 @@ impl WgpuRendererCore {
                 });
 
         {
-            let mut pass = encoder.begin_render_pass(&wgpu::RenderPassDescriptor {
-                label: Some("main_pass"),
-                timestamp_writes: queries
-                    .as_deref_mut()
-                    .and_then(|queries| queries.timestamp_writes()),
-                color_attachments: &[Some(wgpu::RenderPassColorAttachment {
-                    view: frame_view,
-                    resolve_target: None,
-                    ops: wgpu::Operations {
-                        load: wgpu::LoadOp::Clear(clear_color),
-                        store: wgpu::StoreOp::Store,
-                    },
-                    depth_slice: None,
-                })],
-                depth_stencil_attachment: Some(wgpu::RenderPassDepthStencilAttachment {
-                    view: depth_view,
-                    depth_ops: Some(wgpu::Operations {
-                        load: wgpu::LoadOp::Clear(0.0),
-                        store: wgpu::StoreOp::Discard,
-                    }),
-                    stencil_ops: None,
-                }),
-                ..Default::default()
-            });
-            if let Some(queries) = queries.as_deref_mut() {
-                queries.pass_began(&mut pass);
-            }
+            let mut pass = begin_pass(
+                &mut encoder,
+                "main_pass",
+                main_view,
+                wgpu::LoadOp::Clear(clear_color),
+                Some(depth_view),
+                &mut queries,
+            );
             pass.set_bind_group(0, &self.resources().globals_bind_group, &[]);
 
             self.draw_instances(
                 &instance_bindings.quads,
                 &self.resources().pipelines.opaque_quads,
-                instance_range(0..scene.quads.len()),
+                instance_range(0..opaque_quad_count),
                 &mut pass,
             );
 
@@ -1653,19 +1640,69 @@ impl WgpuRendererCore {
                     // Surfaces are macOS-only for video playback and are not
                     // implemented by the WGPU renderer.
                     PrimitiveBatch::Surfaces(_surfaces) => {}
+                    PrimitiveBatch::Glasses(range) => {
+                        let glass = self.glass.as_ref().context("glass renderer missing")?;
+                        if let Some(queries) = queries.as_deref_mut() {
+                            queries.pass_ending(&mut pass);
+                        }
+                        drop(pass);
+                        glass.capture(
+                            &mut encoder,
+                            &scene.glasses[range.clone()],
+                            queries.as_deref_mut(),
+                        )?;
+                        // Opaque quads that would write depth are all drawn before the first
+                        // glass, so later passes can start with an empty depth buffer.
+                        pass = begin_pass(
+                            &mut encoder,
+                            "main_pass",
+                            main_view,
+                            wgpu::LoadOp::Load,
+                            Some(depth_view),
+                            &mut queries,
+                        );
+                        glass.draw(range, &mut pass)?;
+                        pass.set_bind_group(0, &self.resources().globals_bind_group, &[]);
+                    }
                     // Native views are only composited by the Metal renderer.
                     PrimitiveBatch::NativeViews(_) => {}
                 }
             }
-            if let Some(queries) = queries {
+            if let Some(queries) = queries.as_deref_mut() {
                 queries.pass_ending(&mut pass);
             }
+        }
+        if glass_target.is_some() {
+            self.glass
+                .as_ref()
+                .context("glass renderer missing")?
+                .finish(&mut encoder, frame_view, queries)?;
         }
 
         self.resources()
             .queue
             .submit(std::iter::once(encoder.finish()));
         Ok(())
+    }
+
+    /// Prepares for drawing glass if there is any, and returns the texture to draw `scene` into
+    /// then.
+    fn prepare_glass(
+        &mut self,
+        scene: &Scene,
+        size: Size<DevicePixels>,
+    ) -> Option<wgpu::TextureView> {
+        if scene.glasses.is_empty() {
+            if let Some(glass) = &mut self.glass {
+                glass.release_frame();
+            }
+            return None;
+        }
+        let WgpuResources { device, queue, .. } = &self.resources;
+        let glass = self.glass.get_or_insert_with(|| {
+            GlassRenderer::new(device, self.target_format, self.blurred_format)
+        });
+        Some(glass.prepare(device, queue, scene, size))
     }
 
     fn ensure_depth_texture(&mut self, size: Size<DevicePixels>) {
@@ -2890,7 +2927,7 @@ impl gpui::PlatformHeadlessRenderer for WgpuHeadlessRenderer {
 }
 
 /// GPU queries a benchmark records around each render pass of a frame.
-trait FrameQueries {
+pub(crate) trait FrameQueries {
     /// Called before each render pass begins, for the pass's timestamp writes.
     fn timestamp_writes(&mut self) -> Option<wgpu::RenderPassTimestampWrites<'_>>;
 
@@ -2899,6 +2936,46 @@ trait FrameQueries {
 
     /// Called right before each of the frame's render passes ends.
     fn pass_ending(&mut self, pass: &mut wgpu::RenderPass<'_>);
+}
+
+/// Begins a pass that keeps what it draws into `view` but not the depth buffer, which starts empty.
+/// The caller has to call [`FrameQueries::pass_ending`].
+pub(crate) fn begin_pass<'encoder>(
+    encoder: &'encoder mut wgpu::CommandEncoder,
+    label: &str,
+    view: &wgpu::TextureView,
+    load: wgpu::LoadOp<wgpu::Color>,
+    depth_view: Option<&wgpu::TextureView>,
+    queries: &mut Option<&mut (dyn FrameQueries + 'static)>,
+) -> wgpu::RenderPass<'encoder> {
+    let mut pass = encoder.begin_render_pass(&wgpu::RenderPassDescriptor {
+        label: Some(label),
+        timestamp_writes: queries
+            .as_deref_mut()
+            .and_then(|queries| queries.timestamp_writes()),
+        color_attachments: &[Some(wgpu::RenderPassColorAttachment {
+            view,
+            resolve_target: None,
+            ops: wgpu::Operations {
+                load,
+                store: wgpu::StoreOp::Store,
+            },
+            depth_slice: None,
+        })],
+        depth_stencil_attachment: depth_view.map(|view| wgpu::RenderPassDepthStencilAttachment {
+            view,
+            depth_ops: Some(wgpu::Operations {
+                load: wgpu::LoadOp::Clear(0.0),
+                store: wgpu::StoreOp::Discard,
+            }),
+            stencil_ops: None,
+        }),
+        ..Default::default()
+    });
+    if let Some(queries) = queries.as_deref_mut() {
+        queries.pass_began(&mut pass);
+    }
+    pass
 }
 
 fn instance_range(range: Range<usize>) -> Range<u32> {
@@ -3118,6 +3195,13 @@ mod tests {
             SUBPIXEL_WEBGL_SHADERS,
             naga::valid::Capabilities::DUAL_SOURCE_BLENDING,
         );
+    }
+
+    #[test]
+    fn glass_shader_is_valid_wgsl_without_storage_buffers() {
+        let source = include_str!("glass.wgsl");
+        assert!(!source.contains("var<storage"));
+        validate_wgsl(source, naga::valid::Capabilities::empty());
     }
 
     fn validate_wgsl(source: &str, capabilities: naga::valid::Capabilities) {

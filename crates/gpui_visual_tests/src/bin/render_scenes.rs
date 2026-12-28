@@ -155,11 +155,16 @@ fn describe(scene: &SceneSpec) -> SceneEntry {
 
 /// The platform, renderer and text system the images come from.
 fn platform() -> Platform {
-    let (renderer, text_system) = cfg_select! {
+    let (platform_renderer, text_system) = cfg_select! {
         target_os = "macos" => ("Metal", "Core Text"),
         target_os = "windows" => ("Direct3D 11", "DirectWrite"),
         target_os = "linux" => ("wgpu", "cosmic-text"),
         _ => ("none", "none"),
+    };
+    let renderer = if cfg!(feature = "wgpu") {
+        "wgpu"
+    } else {
+        platform_renderer
     };
     Platform {
         os: std::env::consts::OS.to_string(),

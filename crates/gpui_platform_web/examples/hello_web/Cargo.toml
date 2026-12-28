@@ -31,6 +31,10 @@ name = "input"
 path = "../../../gpui/examples/input.rs"
 
 [[bin]]
+name = "glass"
+path = "../../../gpui/examples/glass.rs"
+
+[[bin]]
 name = "font-fallback-test"
 path = "font_fallback_test.rs"
 

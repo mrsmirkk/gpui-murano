@@ -82,7 +82,8 @@ struct GlobalParams {
     path_paint_base: u32,
     path_curve_base: u32,
     depth_scale: f32,
-    quad_count: u32,
+    // Quads before this one can be drawn ahead of everything else.
+    opaque_quad_count: u32,
     premultiplied_alpha: u32,
     pad: u32,
 }
@@ -575,7 +576,7 @@ fn vs_quad(@builtin(vertex_index) vertex_id: u32, @builtin(instance_index) insta
     let quad = load_quad(instance_id);
 
     var out = QuadVarying();
-    if (is_opaque_rectangle(quad)) {
+    if (instance_id < globals.opaque_quad_count && is_opaque_rectangle(quad)) {
         out.position = CULLED_POSITION;
         return out;
     }
@@ -988,7 +989,7 @@ struct OpaqueQuadVarying {
 
 @vertex
 fn vs_opaque_quad(@builtin(vertex_index) vertex_id: u32, @builtin(instance_index) instance_id: u32) -> OpaqueQuadVarying {
-    let quad_id = globals.quad_count - 1u - instance_id;
+    let quad_id = globals.opaque_quad_count - 1u - instance_id;
     let quad = load_quad(quad_id);
 
     var out = OpaqueQuadVarying();

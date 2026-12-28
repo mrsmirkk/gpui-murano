@@ -1,9 +1,9 @@
 use crate::{
     AbsoluteLength, AlignContent, AlignItems, AlignSelf, BorderStyle, CursorStyle, DefiniteLength,
-    Display, Fill, FlexDirection, FlexWrap, Font, FontFeatures, FontStyle, FontWeight,
-    GridPlacement, GridTemplate, GridTemplateMinSize, Hsla, JustifyContent, Length, SharedString,
-    StrikethroughStyle, StyleRefinement, TextAlign, TextOverflow, TextStyleRefinement,
-    UnderlineStyle, WhiteSpace, px, relative, rems,
+    Display, Fill, FlexDirection, FlexWrap, Font, FontFeatures, FontStyle, FontWeight, Glass,
+    GridPlacement, GridTemplate, GridTemplateMinSize, Hsla, JustifyContent, Length, Pixels,
+    SharedString, StrikethroughStyle, StyleRefinement, TextAlign, TextOverflow,
+    TextStyleRefinement, UnderlineStyle, WhiteSpace, px, relative, rems,
 };
 
 const ELLIPSIS: SharedString = SharedString::new_static("…");
@@ -769,6 +769,19 @@ pub trait Styled: Sized {
     fn opacity(mut self, opacity: f32) -> Self {
         self.style().opacity = Some(opacity);
         self
+    }
+
+    /// Makes this element of glass, which shows what was painted before it blurred and bent.
+    /// The glass is behind the element's background and follows its rounded corners.
+    fn glass(mut self, glass: Glass) -> Self {
+        self.style().glass = Some(glass);
+        self
+    }
+
+    /// Blurs what was painted before this element and shows through it.
+    /// [Docs](https://tailwindcss.com/docs/backdrop-filter-blur)
+    fn backdrop_blur(self, radius: Pixels) -> Self {
+        self.glass(Glass::blur(radius))
     }
 
     /// Sets the grid columns of this element.

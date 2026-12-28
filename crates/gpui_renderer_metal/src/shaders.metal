@@ -82,9 +82,11 @@ vertex QuadFragmentInput quad_vertex(
     constant Quad *quads [[buffer(QuadInputIndex_Quads)]],
     constant Size_DevicePixels *viewport_size
     [[buffer(GlobalInputIndex_ViewportSize)]],
-    constant float *depth_scale [[buffer(GlobalInputIndex_DepthScale)]]) {
+    constant float *depth_scale [[buffer(GlobalInputIndex_DepthScale)]],
+    constant uint *opaque_quad_count
+    [[buffer(QuadInputIndex_OpaqueQuadCount)]]) {
   Quad quad = quads[quad_id];
-  if (is_opaque_rectangle(quad)) {
+  if (quad_id < *opaque_quad_count && is_opaque_rectangle(quad)) {
     QuadFragmentInput culled = {};
     culled.position = CULLED_POSITION;
     return culled;
@@ -452,11 +454,12 @@ struct OpaqueQuadFragmentInput {
 vertex OpaqueQuadFragmentInput opaque_quad_vertex(
     uint vertex_id [[vertex_id]], uint instance_id [[instance_id]],
     constant Quad *quads [[buffer(QuadInputIndex_Quads)]],
-    constant uint *quad_count [[buffer(QuadInputIndex_QuadCount)]],
+    constant uint *opaque_quad_count
+    [[buffer(QuadInputIndex_OpaqueQuadCount)]],
     constant Size_DevicePixels *viewport_size
     [[buffer(GlobalInputIndex_ViewportSize)]],
     constant float *depth_scale [[buffer(GlobalInputIndex_DepthScale)]]) {
-  uint quad_id = *quad_count - 1u - instance_id;
+  uint quad_id = *opaque_quad_count - 1u - instance_id;
   Quad quad = quads[quad_id];
   if (!is_opaque_rectangle(quad)) {
     return OpaqueQuadFragmentInput{CULLED_POSITION, float4(0.)};

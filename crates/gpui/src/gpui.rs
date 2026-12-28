@@ -48,6 +48,7 @@ mod file_system;
 mod focus;
 mod geometry;
 mod gestures;
+mod glass;
 mod global;
 mod image_format;
 mod input;
@@ -207,6 +208,10 @@ pub use gestures::{
     GestureKinds, GestureTuning, NullPlatformGestures, OngoingScroll, PlatformGestures,
     ScrollPhysics,
 };
+pub use glass::{
+    GLASS_BLUR_LEVELS, GLASS_CAPTURE_ALIGNMENT, Glass, GlassCapture, GlassCaptureArea, GlassGlow,
+    GlassInstance, GlassParams, GlassRange, GlassScheme, glass_capture, glass_padded_size,
+};
 pub use global::{Global, ReadGlobal, UpdateGlobal};
 pub use image_format::{ClipboardImagePreferences, ImageFormat, ImageFormatIter};
 pub use input::{ElementInputHandler, EntityInputHandler};
@@ -294,7 +299,7 @@ pub use profiler::{
 pub use queue::{PriorityQueueReceiver, PriorityQueueSender};
 pub use scene::{
     BorderStyle, ContentMask, DrawOrder, HitboxId, MonochromeSprite, NativeViewId, PaddedBool32,
-    PaintNativeView, PaintSurface, PaintedPath, PathPaint, PolychromeSprite, Primitive,
+    PaintGlass, PaintNativeView, PaintSurface, PaintedPath, PathPaint, PolychromeSprite, Primitive,
     PrimitiveBatch, Quad, Scene, Shadow, SpriteAnimationId, SubpixelSprite, Underline, quad_depth,
     quad_depth_scale,
 };

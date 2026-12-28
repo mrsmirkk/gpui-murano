@@ -671,6 +671,8 @@ mod tests {
     fn svg_images_only_resolve_inline_data() {
         let renderer = test_renderer();
         let image_count = |href: &str| {
+            // The checkout's path can contain characters that XML reserves.
+            let href = href.replace('&', "&amp;");
             let document = format!(
                 r#"<svg xmlns="http://www.w3.org/2000/svg" width="10" height="10">
                     <image href="{href}" width="10" height="10"/>

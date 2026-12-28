@@ -8,7 +8,7 @@ use std::{
 use crate::{
     AbsoluteLength, Background, BorderStyle, Bounds, ContentMask, Corners, CornersRefinement,
     CursorStyle, DefiniteLength, DevicePixels, Edges, EdgesRefinement, Font, FontFallbacks,
-    FontFeatures, FontStyle, FontWeight, GridLocation, Hsla, Length, Pixels, Point,
+    FontFeatures, FontStyle, FontWeight, Glass, GridLocation, Hsla, Length, Pixels, Point,
     PointRefinement, Rgba, SharedString, Size, SizeRefinement, StrikethroughStyle, TextAlign,
     TextRun, UnderlineStyle, black, phi, point, px, rems, size,
 };
@@ -289,6 +289,9 @@ pub struct Style {
 
     /// Box shadow of the element
     pub box_shadow: Vec<BoxShadow>,
+
+    /// Glass behind this element's background, which shows what was painted before the element
+    pub glass: Option<Glass>,
 
     /// The text style of this element
     #[refineable]
@@ -723,6 +726,7 @@ impl Default for Style {
             border_style: BorderStyle::default(),
             corner_radii: Corners::default(),
             box_shadow: Default::default(),
+            glass: None,
             text: TextStyleRefinement::default(),
             mouse_cursor: None,
             opacity: None,

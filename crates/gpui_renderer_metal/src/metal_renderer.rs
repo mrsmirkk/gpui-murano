@@ -1,3 +1,4 @@
+use crate::glass::GlassRenderer;
 use crate::metal_atlas::MetalAtlas;
 use anyhow::{Context as _, Result};
 use block2::RcBlock;
@@ -119,6 +120,9 @@ impl InstanceBufferPool {
 
 pub struct MetalRenderer {
     device: Retained<ProtocolObject<dyn MTLDevice>>,
+    library: Retained<ProtocolObject<dyn MTLLibrary>>,
+    /// Created with the first scene that has glass.
+    glass: Option<GlassRenderer>,
     layer: Option<Retained<CAMetalLayer>>,
     is_apple_gpu: bool,
     is_unified_memory: bool,
@@ -379,6 +383,8 @@ impl MetalRenderer {
 
         Ok(Self {
             device,
+            library,
+            glass: None,
             layer,
             presents_with_transaction: false,
             is_apple_gpu,
@@ -738,36 +744,28 @@ impl MetalRenderer {
             .context("creating command buffer")?;
         let alpha = if self.opaque { 1. } else { 0. };
         let depth_texture = self.depth_texture_matching(texture)?;
+        let glass_target = self.prepare_glass(scene, viewport_size)?;
+        // Frames without glass are drawn to the output at once.
+        let output = texture;
+        let texture = glass_target.as_deref().unwrap_or(output);
 
-        let command_encoder = new_command_encoder_for_texture(
+        let depth_scale = quad_depth_scale(scene.quads.len());
+        let mut command_encoder = new_command_encoder_for_texture(
             &command_buffer,
             texture,
             &depth_texture,
             viewport_size,
-            MTLClearColor {
+            depth_scale,
+            LoadColor::Clear(MTLClearColor {
                 red: 0.,
                 green: 0.,
                 blue: 0.,
                 alpha,
-            },
+            }),
         )?;
-        let depth_scale = quad_depth_scale(scene.quads.len());
-        // SAFETY: Metal copies both values, which match every vertex shader's
-        // `GlobalInputIndex_ViewportSize` and `GlobalInputIndex_DepthScale` arguments.
-        unsafe {
-            command_encoder.setVertexBytes_length_atIndex(
-                ptr::NonNull::from(&viewport_size).cast(),
-                mem::size_of_val(&viewport_size),
-                GlobalInputIndex::ViewportSize as usize,
-            );
-            command_encoder.setVertexBytes_length_atIndex(
-                ptr::NonNull::from(&depth_scale).cast(),
-                mem::size_of_val(&depth_scale),
-                GlobalInputIndex::DepthScale as usize,
-            );
-        }
 
-        self.draw_opaque_quads(scene.quads.len(), instance_bindings, &command_encoder);
+        let opaque_quad_count = scene.quads_beneath_glass();
+        self.draw_opaque_quads(opaque_quad_count, instance_bindings, &command_encoder);
         command_encoder.setDepthStencilState(Some(&self.depth_test_state));
 
         let mut quad_cursor: u32 = 0;
@@ -781,14 +779,15 @@ impl MetalRenderer {
                 let depth = quad_depth(quad_cursor, depth_scale) as f64;
                 (depth, depth)
             };
-            command_encoder.setViewport(MTLViewport {
+            let batch_viewport = MTLViewport {
                 originX: 0.0,
                 originY: 0.0,
                 width: i32::from(viewport_size.width) as f64,
                 height: i32::from(viewport_size.height) as f64,
                 znear,
                 zfar,
-            });
+            };
+            command_encoder.setViewport(batch_viewport);
 
             match batch {
                 PrimitiveBatch::Shadows(range) => {
@@ -796,7 +795,12 @@ impl MetalRenderer {
                 }
                 PrimitiveBatch::Quads(range) => {
                     quad_cursor += range.len() as u32;
-                    self.draw_quads(range, instance_bindings, &command_encoder)
+                    self.draw_quads(
+                        range,
+                        opaque_quad_count,
+                        instance_bindings,
+                        &command_encoder,
+                    )
                 }
                 PrimitiveBatch::Paths(range) => {
                     let tiles_start = path_tile_cursor;
@@ -839,6 +843,30 @@ impl MetalRenderer {
                         return Err(error);
                     }
                 }
+                PrimitiveBatch::Glasses(range) => {
+                    command_encoder.endEncoding();
+                    let glass = self.glass.as_ref().context("glass renderer missing")?;
+                    let glasses = &scene.glasses[range];
+                    glass.capture(&command_buffer, glasses)?;
+                    // Opaque quads that would write depth are all drawn before the first
+                    // glass, so later passes can start with an empty depth buffer. The glass
+                    // itself is in front of that.
+                    command_encoder = new_command_encoder_for_texture(
+                        &command_buffer,
+                        texture,
+                        &depth_texture,
+                        viewport_size,
+                        depth_scale,
+                        LoadColor::Keep,
+                    )?;
+                    command_encoder.setViewport(batch_viewport);
+                    command_encoder.setDepthStencilState(Some(&self.depth_test_state));
+                    if let Err(error) = glass.draw(&command_encoder, glasses) {
+                        command_encoder.endEncoding();
+                        return Err(error);
+                    }
+                    bind_globals(&command_encoder, viewport_size, depth_scale);
+                }
                 PrimitiveBatch::NativeViews(range) => {
                     self.draw_native_views(range, instance_bindings, &command_encoder)
                 }
@@ -848,7 +876,35 @@ impl MetalRenderer {
 
         command_encoder.endEncoding();
 
+        if glass_target.is_some() {
+            self.glass
+                .as_ref()
+                .context("glass renderer missing")?
+                .finish(&command_buffer, output)?;
+        }
         Ok(command_buffer)
+    }
+
+    /// Prepares for drawing glass if there is any, and returns the texture to draw `scene` into
+    /// then.
+    fn prepare_glass(
+        &mut self,
+        scene: &Scene,
+        viewport_size: Size<DevicePixels>,
+    ) -> Result<Option<Retained<ProtocolObject<dyn MTLTexture>>>> {
+        if scene.glasses.is_empty() {
+            if let Some(glass) = &mut self.glass {
+                glass.release_frame();
+            }
+            return Ok(None);
+        }
+        let glass = match &mut self.glass {
+            Some(glass) => glass,
+            None => self
+                .glass
+                .insert(GlassRenderer::new(&self.device, &self.library)?),
+        };
+        glass.prepare(&self.device, viewport_size).map(Some)
     }
 
     fn depth_texture_matching(
@@ -886,14 +942,14 @@ impl MetalRenderer {
 
     fn draw_opaque_quads(
         &self,
-        quad_count: usize,
+        opaque_quad_count: usize,
         instance_bindings: &InstanceBindings,
         command_encoder: &ProtocolObject<dyn MTLRenderCommandEncoder>,
     ) {
-        if quad_count == 0 {
+        if opaque_quad_count == 0 {
             return;
         }
-        let quad_count_value = quad_count as u32;
+        let quad_count_value = opaque_quad_count as u32;
 
         command_encoder.setRenderPipelineState(&self.opaque_quads_pipeline_state);
         command_encoder.setDepthStencilState(Some(&self.depth_write_state));
@@ -908,13 +964,13 @@ impl MetalRenderer {
             command_encoder.setVertexBytes_length_atIndex(
                 ptr::NonNull::from(&quad_count_value).cast(),
                 mem::size_of_val(&quad_count_value),
-                QuadInputIndex::QuadCount as usize,
+                QuadInputIndex::OpaqueQuadCount as usize,
             );
             command_encoder.drawPrimitives_vertexStart_vertexCount_instanceCount_baseInstance(
                 MTLPrimitiveType::TriangleStrip,
                 0,
                 4,
-                quad_count,
+                opaque_quad_count,
                 0,
             );
         }
@@ -1035,6 +1091,7 @@ impl MetalRenderer {
     fn draw_quads(
         &self,
         quads: Range<usize>,
+        opaque_quad_count: usize,
         instance_bindings: &InstanceBindings,
         command_encoder: &ProtocolObject<dyn MTLRenderCommandEncoder>,
     ) {
@@ -1042,10 +1099,16 @@ impl MetalRenderer {
             return;
         }
 
+        let opaque_quad_count = opaque_quad_count as u32;
         command_encoder.setRenderPipelineState(&self.quads_pipeline_state);
-        // SAFETY: The scene's quad range matches the uploaded shader layouts and slots.
+        // SAFETY: The scene's quad range and the copied count match the shader layouts and slots.
         // Metal retains the buffers, and writer.finish publishes their writes.
         unsafe {
+            command_encoder.setVertexBytes_length_atIndex(
+                ptr::NonNull::from(&opaque_quad_count).cast(),
+                mem::size_of_val(&opaque_quad_count),
+                QuadInputIndex::OpaqueQuadCount as usize,
+            );
             command_encoder.setVertexBuffer_offset_atIndex(
                 Some(&instance_bindings.quads.buffer),
                 instance_bindings.quads.offset,
@@ -1306,12 +1369,41 @@ impl MetalRenderer {
     }
 }
 
+/// What a render pass starts from.
+enum LoadColor {
+    Clear(MTLClearColor),
+    Keep,
+}
+
+/// Sets the values that every vertex shader but glass reads.
+fn bind_globals(
+    command_encoder: &ProtocolObject<dyn MTLRenderCommandEncoder>,
+    viewport_size: Size<DevicePixels>,
+    depth_scale: f32,
+) {
+    // SAFETY: Metal copies both values, which match every vertex shader's
+    // `GlobalInputIndex_ViewportSize` and `GlobalInputIndex_DepthScale` arguments.
+    unsafe {
+        command_encoder.setVertexBytes_length_atIndex(
+            ptr::NonNull::from(&viewport_size).cast(),
+            mem::size_of_val(&viewport_size),
+            GlobalInputIndex::ViewportSize as usize,
+        );
+        command_encoder.setVertexBytes_length_atIndex(
+            ptr::NonNull::from(&depth_scale).cast(),
+            mem::size_of_val(&depth_scale),
+            GlobalInputIndex::DepthScale as usize,
+        );
+    }
+}
+
 fn new_command_encoder_for_texture(
     command_buffer: &ProtocolObject<dyn MTLCommandBuffer>,
     texture: &ProtocolObject<dyn MTLTexture>,
     depth_texture: &ProtocolObject<dyn MTLTexture>,
     viewport_size: Size<DevicePixels>,
-    clear_color: MTLClearColor,
+    depth_scale: f32,
+    load_color: LoadColor,
 ) -> Result<Retained<ProtocolObject<dyn MTLRenderCommandEncoder>>> {
     let render_pass_descriptor = MTLRenderPassDescriptor::new();
     // SAFETY: Index zero is within the render pass's color attachment array.
@@ -1322,8 +1414,13 @@ fn new_command_encoder_for_texture(
     };
     color_attachment.setTexture(Some(texture));
     color_attachment.setStoreAction(MTLStoreAction::Store);
-    color_attachment.setLoadAction(MTLLoadAction::Clear);
-    color_attachment.setClearColor(clear_color);
+    match load_color {
+        LoadColor::Clear(clear_color) => {
+            color_attachment.setLoadAction(MTLLoadAction::Clear);
+            color_attachment.setClearColor(clear_color);
+        }
+        LoadColor::Keep => color_attachment.setLoadAction(MTLLoadAction::Load),
+    }
 
     let depth_attachment = render_pass_descriptor.depthAttachment();
     depth_attachment.setTexture(Some(depth_texture));
@@ -1343,6 +1440,7 @@ fn new_command_encoder_for_texture(
         znear: 0.0,
         zfar: 1.0,
     });
+    bind_globals(&command_encoder, viewport_size, depth_scale);
     Ok(command_encoder)
 }
 
@@ -1630,7 +1728,8 @@ enum ShadowInputIndex {
 #[repr(C)]
 enum QuadInputIndex {
     Quads = 2,
-    QuadCount = 3,
+    /// Quads before this one can be drawn ahead of everything else.
+    OpaqueQuadCount = 3,
 }
 
 #[repr(C)]

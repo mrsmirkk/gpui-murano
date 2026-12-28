@@ -3,7 +3,8 @@ name = "gpui_renderer_wgpu"
 version.workspace = true
 edition.workspace = true
 publish.workspace = true
-license = "Apache-2.0"
+# Glass is a port of rust-glass, see LICENSE-rust-glass-MIT.
+license = "Apache-2.0 AND MIT"
 description = "A wgpu renderer for GPUI"
 repository.workspace = true
 homepage.workspace = true
@@ -63,7 +64,7 @@ wgpu = { workspace = true, features = ["webgl"] }
 criterion.workspace = true
 gpui = { workspace = true, features = ["bench-support"] }
 # Validate shaders with the same Naga version that wgpu uses at runtime.
-naga = { version = "31.0.1", features = ["wgsl-in"] }
+naga = { version = "31.0.1", features = ["glsl-out", "msl-out", "wgsl-in"] }
 # The no-op backend tests adapter selection without a GPU or a window.
 wgpu = { workspace = true, features = ["noop"] }
 

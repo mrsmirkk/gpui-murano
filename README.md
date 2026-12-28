@@ -10,6 +10,16 @@
 
 GPUI is a GPU-accelerated UI framework for Rust from the creators of [Zed](https://zed.dev) and [Delta](https://delta.dev). It runs natively on macOS, Windows, Linux, and FreeBSD, and in the browser via WebAssembly. iOS support is experimental. GPUI is free and open source under Apache-2.0.
 
+## About this fork
+
+This fork adds liquid glass, backdrop blur, and more window blur to GPUI:
+
+* `div().glass(Glass::regular())` draws glass that bends, disperses, blurs, and tints what is painted beneath it. `Glass::clear()`, `thick()`, and `lens()` are other materials, and every property can be changed.
+* `div().backdrop_blur(px(12.))` only blurs, like the CSS filter.
+* Glass leaves transparent windows transparent, and `WindowBackgroundAppearance::Blurred` now also works on X11 and the web.
+
+Every renderer implements it: Metal, Direct3D 11, and wgpu (Vulkan, OpenGL, WebGPU, and WebGL2). It has been run on Windows and in the browser. On macOS, iOS, and Linux, it compiles but hasn't been run yet. Try it with `cargo run -p gpui --example glass`, and read [the guide](docs/src/app/glass.md). The glass is a port of [rust-glass](https://crates.io/crates/rust-glass), © 2026 Mohammad Amara, under the [MIT license](crates/gpui/LICENSE-rust-glass-MIT).
+
 ## Pre-1.0 Status
 
 GPUI is pre-1.0 and evolves actively alongside Zed and Delta, so releases can include breaking API changes.

@@ -5,16 +5,21 @@ use std::{
     path::{Path, PathBuf},
 };
 
-const SHADER_MODULES: [&str; 8] = [
-    "quad",
-    "opaque_quad",
-    "shadow",
-    "path_tile",
-    "underline",
-    "monochrome_sprite",
-    "subpixel_sprite",
-    "polychrome_sprite",
+/// Pairs of (module, source file).
+const SHADER_MODULES: [(&str, &str); 10] = [
+    ("quad", "shaders.hlsl"),
+    ("opaque_quad", "shaders.hlsl"),
+    ("shadow", "shaders.hlsl"),
+    ("path_tile", "shaders.hlsl"),
+    ("underline", "shaders.hlsl"),
+    ("monochrome_sprite", "shaders.hlsl"),
+    ("subpixel_sprite", "shaders.hlsl"),
+    ("polychrome_sprite", "shaders.hlsl"),
+    ("glass", "glass.hlsl"),
+    ("glass_blur", "glass.hlsl"),
 ];
+
+const SHADER_SOURCES: [&str; 2] = ["shaders.hlsl", "glass.hlsl"];
 
 /// Pairs of (entry point suffix, compiled file suffix).
 const SHADER_STAGES: [(&str, &str); 2] = [("vertex", "vs"), ("fragment", "ps")];
@@ -33,7 +38,9 @@ fn shader_object_name(module: &str, file_suffix: &str) -> String {
 /// `gpui_renderer_d3d11`'s `OUT_DIR` in a Windows build with the same HLSL sources.
 fn main() {
     println!("cargo:rerun-if-changed=build.rs");
-    println!("cargo:rerun-if-changed=src/shaders.hlsl");
+    for source in SHADER_SOURCES {
+        println!("cargo:rerun-if-changed=src/{source}");
+    }
     println!("cargo:rerun-if-env-changed=GPUI_FXC_PATH");
     println!("cargo:rerun-if-env-changed=GPUI_SHADERS_DIR");
 
@@ -43,16 +50,15 @@ fn main() {
     }
     let debug_assertions = env::var_os("CARGO_CFG_DEBUG_ASSERTIONS").is_some();
     let out_dir = PathBuf::from(env::var("OUT_DIR").unwrap());
-    let shader_path =
-        PathBuf::from(env::var("CARGO_MANIFEST_DIR").unwrap()).join("src/shaders.hlsl");
-    let expected_digest = compute_shader_digest(&shader_path);
+    let source_dir = PathBuf::from(env::var("CARGO_MANIFEST_DIR").unwrap()).join("src");
+    let expected_digest = compute_shader_digest(&source_dir);
 
     if let Some(shaders_dir) = env::var_os("GPUI_SHADERS_DIR") {
         copy_precompiled_shaders(Path::new(&shaders_dir), &out_dir, &expected_digest);
     } else {
         #[cfg(windows)]
         {
-            shader_compilation::compile_shaders(&shader_path, &out_dir, debug_assertions);
+            shader_compilation::compile_shaders(&source_dir, &out_dir, debug_assertions);
             let digest_path = out_dir.join(SHADER_DIGEST_FILE);
             fs::write(&digest_path, format!("{expected_digest}\n"))
                 .unwrap_or_else(|e| panic!("Failed to write {}: {e}", digest_path.display()));
@@ -87,7 +93,7 @@ fn copy_precompiled_shaders(shaders_dir: &Path, out_dir: &Path, expected_digest:
             &expected_digest[..12],
         );
     }
-    for module in SHADER_MODULES {
+    for (module, _) in SHADER_MODULES {
         for (_, file_suffix) in SHADER_STAGES {
             let name = shader_object_name(module, file_suffix);
             let source = shaders_dir.join(&name);
@@ -101,12 +107,16 @@ fn copy_precompiled_shaders(shaders_dir: &Path, out_dir: &Path, expected_digest:
     }
 }
 
-/// Computes a line-ending-independent SHA-256 hex digest of `shaders.hlsl` so
+/// Computes a line-ending-independent SHA-256 hex digest of the HLSL sources so
 /// precompiled `.cso` archives are verified against the exact HLSL source.
-fn compute_shader_digest(shader_path: &Path) -> String {
-    let bytes = fs::read(shader_path)
-        .unwrap_or_else(|e| panic!("Failed to read {}: {e}", shader_path.display()));
-    let normalized: Vec<u8> = bytes.into_iter().filter(|&b| b != b'\r').collect();
+fn compute_shader_digest(source_dir: &Path) -> String {
+    let mut normalized = Vec::new();
+    for source in SHADER_SOURCES {
+        let path = source_dir.join(source);
+        let bytes =
+            fs::read(&path).unwrap_or_else(|e| panic!("Failed to read {}: {e}", path.display()));
+        normalized.extend(bytes.into_iter().filter(|&b| b != b'\r'));
+    }
     sha256_hex(&normalized)
 }
 
@@ -185,7 +195,7 @@ fn sha256_hex(input: &[u8]) -> String {
 /// The resulting binary cannot create a D3D11 renderer.
 #[cfg(not(windows))]
 fn write_placeholder_shaders(out_dir: &Path) {
-    for module in SHADER_MODULES {
+    for (module, _) in SHADER_MODULES {
         for (_, file_suffix) in SHADER_STAGES {
             let path = out_dir.join(shader_object_name(module, file_suffix));
             fs::write(&path, [])
@@ -201,7 +211,7 @@ mod shader_compilation {
         process::{self, Command},
     };
 
-    pub(super) fn compile_shaders(shader_path: &Path, out_dir: &Path, debug_assertions: bool) {
+    pub(super) fn compile_shaders(source_dir: &Path, out_dir: &Path, debug_assertions: bool) {
         let fxc_path = find_fxc_compiler();
 
         let optimization_flags: &[&str] = if debug_assertions {
@@ -210,7 +220,7 @@ mod shader_compilation {
             &["/O3"]
         };
 
-        for module in super::SHADER_MODULES {
+        for (module, source) in super::SHADER_MODULES {
             for (entry_point_suffix, file_suffix) in super::SHADER_STAGES {
                 let entry_point = format!("{module}_{entry_point_suffix}");
                 let profile = format!("{file_suffix}_4_1");
@@ -219,7 +229,7 @@ mod shader_compilation {
                     .args(["/nologo", "/T", &profile, "/E", &entry_point, "/Fo"])
                     .arg(&output_path)
                     .args(optimization_flags)
-                    .arg(&shader_path)
+                    .arg(source_dir.join(source))
                     .output();
 
                 match output {

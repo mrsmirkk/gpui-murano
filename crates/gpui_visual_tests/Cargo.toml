@@ -22,6 +22,9 @@ doctest = false
 # crates without `test-support`, and `compare_scenes` builds without GPUI. Tests turn it on
 # through the dev-dependency below.
 test-support = ["dep:gpui", "dep:gpui_platform", "gpui/test-support"]
+# Renders with wgpu on every platform, to compare its images with those of the platform's own
+# renderer on one machine.
+wgpu = ["test-support", "dep:gpui_renderer_wgpu"]
 
 [[bin]]
 name = "render_scenes"
@@ -43,6 +46,7 @@ required-features = ["test-support"]
 [dependencies]
 anyhow.workspace = true
 gpui = { workspace = true, optional = true }
+gpui_renderer_wgpu = { workspace = true, optional = true, features = ["headless-renderer"] }
 gpui_platform = { workspace = true, optional = true, features = ["headless-renderer", "text-system"] }
 image = { workspace = true, features = ["png"] }
 serde = { workspace = true, features = ["derive"] }

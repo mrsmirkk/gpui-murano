@@ -918,6 +918,22 @@ impl PlatformWindow for WebWindow {
         state
             .renderer
             .update_transparency(background != WindowBackgroundAppearance::Opaque);
+        drop(state);
+
+        // The page behind the canvas is what is behind the window. Browsers that don't know the
+        // property leave it sharp.
+        let blurred = background == WindowBackgroundAppearance::Blurred;
+        let style = self.inner.canvas.style();
+        for property in ["backdrop-filter", "-webkit-backdrop-filter"] {
+            let result = if blurred {
+                style.set_property(property, "blur(30px)")
+            } else {
+                style.remove_property(property).map(drop)
+            };
+            if let Err(error) = result {
+                log::warn!("Failed to update the canvas {property} style: {error:?}");
+            }
+        }
     }
 
     fn minimize(&self) {

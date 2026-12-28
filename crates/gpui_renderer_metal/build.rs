@@ -10,16 +10,21 @@ use cbindgen::Config;
 #[cfg(not(feature = "runtime_shaders"))]
 const SHADER_DIGEST_FILE: &str = "shaders.sha256";
 
+/// `shaders.metal` uses the generated `scene.h`; `glass.metal` stands on its own.
+const SHADER_SOURCES: [&str; 2] = ["shaders.metal", "glass.metal"];
+
 /// Builds that target Apple platforms embed compiled Metal shaders.
 ///
 /// On macOS they are compiled with `xcrun metal` and `xcrun metallib`. Other hosts
 /// (e.g. cross-compiling from Linux) have no Metal toolchain, so set `GPUI_SHADERS_DIR`
 /// to a directory containing `shaders.metallib` (and optional `shaders.sha256` digest)
 /// from `gpui_renderer_metal`'s `OUT_DIR` in a macOS build, or enable the
-/// `runtime_shaders` feature to stitch `scene.h` and `shaders.metal` on any host.
+/// `runtime_shaders` feature to stitch `scene.h` and the shaders on any host.
 fn main() {
     println!("cargo:rerun-if-changed=build.rs");
-    println!("cargo:rerun-if-changed=src/shaders.metal");
+    for source in SHADER_SOURCES {
+        println!("cargo:rerun-if-changed=src/{source}");
+    }
     println!("cargo:rerun-if-env-changed=DOCS_RS");
     println!("cargo:rerun-if-env-changed=GPUI_SHADERS_DIR");
 
@@ -39,18 +44,18 @@ fn main() {
     }
 
     let crate_dir = PathBuf::from(env::var_os("CARGO_MANIFEST_DIR").expect("CARGO_MANIFEST_DIR"));
-    let shader_path = crate_dir.join("src/shaders.metal");
+    let shader_paths = SHADER_SOURCES.map(|source| crate_dir.join("src").join(source));
     let header_path = generate_shader_bindings(&crate_dir, &out_dir);
 
     #[cfg(feature = "runtime_shaders")]
     {
-        emit_stitched_shaders(&header_path, &shader_path, &out_dir);
+        emit_stitched_shaders(&header_path, &shader_paths, &out_dir);
     }
 
     #[cfg(not(feature = "runtime_shaders"))]
     {
         let target_platform = metal_target_platform();
-        let expected_digest = compute_shader_digest(target_platform, &header_path, &shader_path);
+        let expected_digest = compute_shader_digest(target_platform, &header_path, &shader_paths);
 
         if let Some(shaders_dir) = env::var_os("GPUI_SHADERS_DIR") {
             copy_precompiled_shaders(Path::new(&shaders_dir), &out_dir, &expected_digest);
@@ -59,7 +64,7 @@ fn main() {
 
         #[cfg(any(target_os = "macos", target_os = "ios"))]
         {
-            apple_build::compile_metal_shaders(&header_path, &shader_path, &out_dir);
+            apple_build::compile_metal_shaders(&header_path, &shader_paths, &out_dir);
             let digest_path = out_dir.join(SHADER_DIGEST_FILE);
             fs::write(&digest_path, format!("{expected_digest}\n")).unwrap_or_else(|error| {
                 panic!("Failed to write {}: {error}", digest_path.display())
@@ -127,21 +132,21 @@ fn copy_precompiled_shaders(shaders_dir: &Path, out_dir: &Path, expected_digest:
 }
 
 /// Computes a line-ending-independent SHA-256 hex digest over the Metal target
-/// platform, generated `scene.h`, and `shaders.metal` so precompiled
+/// platform, generated `scene.h`, and the shaders so precompiled
 /// `shaders.metallib` archives are verified against the exact shader inputs.
 #[cfg(not(feature = "runtime_shaders"))]
-fn compute_shader_digest(target_platform: &str, header_path: &Path, shader_path: &Path) -> String {
-    let header_bytes = fs::read(header_path)
-        .unwrap_or_else(|error| panic!("Failed to read {}: {error}", header_path.display()));
-    let shader_bytes = fs::read(shader_path)
-        .unwrap_or_else(|error| panic!("Failed to read {}: {error}", shader_path.display()));
-    let mut input =
-        Vec::with_capacity(target_platform.len() + 1 + header_bytes.len() + 1 + shader_bytes.len());
-    input.extend_from_slice(target_platform.as_bytes());
-    input.push(0);
-    input.extend(header_bytes.into_iter().filter(|&b| b != b'\r'));
-    input.push(0);
-    input.extend(shader_bytes.into_iter().filter(|&b| b != b'\r'));
+fn compute_shader_digest(
+    target_platform: &str,
+    header_path: &Path,
+    shader_paths: &[PathBuf],
+) -> String {
+    let mut input = target_platform.as_bytes().to_vec();
+    for path in std::iter::once(header_path).chain(shader_paths.iter().map(PathBuf::as_path)) {
+        let bytes = fs::read(path)
+            .unwrap_or_else(|error| panic!("Failed to read {}: {error}", path.display()));
+        input.push(0);
+        input.extend(bytes.into_iter().filter(|&b| b != b'\r'));
+    }
     sha256_hex(&input)
 }
 
@@ -313,15 +318,18 @@ fn find_gpui_crate_dir() -> PathBuf {
     PathBuf::from(root)
 }
 
-/// To enable runtime compilation, we need to "stitch" the shaders file with the generated header
+/// To enable runtime compilation, we need to "stitch" the shader files with the generated header
 /// so that it is self-contained.
 #[cfg(feature = "runtime_shaders")]
-fn emit_stitched_shaders(header_path: &Path, shader_path: &Path, out_dir: &Path) {
-    let header_contents = fs::read_to_string(header_path)
-        .unwrap_or_else(|error| panic!("Failed to read {}: {error}", header_path.display()));
-    let shader_contents = fs::read_to_string(shader_path)
-        .unwrap_or_else(|error| panic!("Failed to read {}: {error}", shader_path.display()));
-    let stitched_contents = format!("{header_contents}\n{shader_contents}");
+fn emit_stitched_shaders(header_path: &Path, shader_paths: &[PathBuf], out_dir: &Path) {
+    let stitched_contents = std::iter::once(header_path)
+        .chain(shader_paths.iter().map(PathBuf::as_path))
+        .map(|path| {
+            fs::read_to_string(path)
+                .unwrap_or_else(|error| panic!("Failed to read {}: {error}", path.display()))
+        })
+        .collect::<Vec<_>>()
+        .join("\n");
     let out_path = out_dir.join("stitched_shaders.metal");
     fs::write(&out_path, stitched_contents)
         .unwrap_or_else(|error| panic!("Failed to write {}: {error}", out_path.display()));
@@ -335,11 +343,15 @@ mod apple_build {
     use std::{
         env,
         ffi::OsString,
-        path::Path,
+        path::{Path, PathBuf},
         process::{self, Command},
     };
 
-    pub(super) fn compile_metal_shaders(header_path: &Path, shader_path: &Path, out_dir: &Path) {
+    pub(super) fn compile_metal_shaders(
+        header_path: &Path,
+        shader_paths: &[PathBuf],
+        out_dir: &Path,
+    ) {
         println!("cargo:rerun-if-env-changed=SDKROOT");
         println!("cargo:rerun-if-env-changed=DEVELOPER_DIR");
 
@@ -368,42 +380,47 @@ mod apple_build {
             OsString::from(sdk)
         };
 
-        let air_output_path = out_dir.join("shaders.air");
+        let mut air_paths = Vec::new();
         let metallib_output_path = out_dir.join("shaders.metallib");
 
-        // The metal compiler records the resolved absolute path of its input
-        // unconditionally. Compile a copy staged in OUT_DIR so the recorded
-        // location is the build's canonical output directory, never the
-        // checkout (corgi rejects artifacts that embed the build path).
-        let staged_shader_path = out_dir.join("shaders.metal");
-        std::fs::copy(shader_path, &staged_shader_path).unwrap();
+        for shader_path in shader_paths {
+            // The metal compiler records the resolved absolute path of its input
+            // unconditionally. Compile a copy staged in OUT_DIR so the recorded
+            // location is the build's canonical output directory, never the
+            // checkout (corgi rejects artifacts that embed the build path).
+            let staged_shader_path =
+                out_dir.join(shader_path.file_name().expect("shader paths name files"));
+            let air_output_path = staged_shader_path.with_extension("air");
+            std::fs::copy(shader_path, &staged_shader_path).unwrap();
 
-        // When targeting macOS 12+, both `metal` and `metallib` also record
-        // their working directory in the metallib. Run them from OUT_DIR so
-        // that path isn't the checkout either.
-        let output = Command::new("xcrun")
-            .current_dir(out_dir)
-            .arg("-sdk")
-            .arg(&sdk)
-            .args([
-                "metal",
-                "-gline-tables-only",
-                minimum_version_argument,
-                "-MO",
-                "-c",
-            ])
-            .arg(&staged_shader_path)
-            .args(["-include", header_path.to_str().unwrap(), "-o"])
-            .arg(&air_output_path)
-            .output()
-            .unwrap();
+            // When targeting macOS 12+, both `metal` and `metallib` also record
+            // their working directory in the metallib. Run them from OUT_DIR so
+            // that path isn't the checkout either.
+            let output = Command::new("xcrun")
+                .current_dir(out_dir)
+                .arg("-sdk")
+                .arg(&sdk)
+                .args([
+                    "metal",
+                    "-gline-tables-only",
+                    minimum_version_argument,
+                    "-MO",
+                    "-c",
+                ])
+                .arg(&staged_shader_path)
+                .args(["-include", header_path.to_str().unwrap(), "-o"])
+                .arg(&air_output_path)
+                .output()
+                .unwrap();
 
-        if !output.status.success() {
-            println!(
-                "cargo::error=metal shader compilation failed:\n{}",
-                String::from_utf8_lossy(&output.stderr)
-            );
-            process::exit(1);
+            if !output.status.success() {
+                println!(
+                    "cargo::error=metal shader compilation failed:\n{}",
+                    String::from_utf8_lossy(&output.stderr)
+                );
+                process::exit(1);
+            }
+            air_paths.push(air_output_path);
         }
 
         let output = Command::new("xcrun")
@@ -411,7 +428,7 @@ mod apple_build {
             .arg("-sdk")
             .arg(&sdk)
             .arg("metallib")
-            .arg(&air_output_path)
+            .args(&air_paths)
             .arg("-o")
             .arg(metallib_output_path)
             .output()
@@ -425,7 +442,9 @@ mod apple_build {
             process::exit(1);
         }
 
-        // Nothing reads the .air intermediate after this point.
-        std::fs::remove_file(&air_output_path).unwrap();
+        // Nothing reads the .air intermediates after this point.
+        for air_path in &air_paths {
+            std::fs::remove_file(air_path).unwrap();
+        }
     }
 }

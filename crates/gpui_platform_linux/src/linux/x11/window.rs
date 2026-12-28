@@ -81,6 +81,7 @@ x11rb::atom_manager! {
         _MOTIF_WM_HINTS,
         _GTK_SHOW_WINDOW_MENU,
         _GTK_FRAME_EXTENTS,
+        _KDE_NET_WM_BLUR_BEHIND_REGION,
         _GTK_EDGE_CONSTRAINTS,
         _NET_CLIENT_LIST_STACKING,
     }
@@ -101,6 +102,19 @@ fn query_render_extent(
 fn min_size_hint(min_size: Size<Pixels>, scale_factor: f32) -> (i32, i32) {
     let min_size = min_size.to_device_pixels(scale_factor);
     (min_size.width.0, min_size.height.0)
+}
+
+/// Returns the x, y, width and height of a window without its insets.
+fn blur_region(size: Size<DevicePixels>, [left, right, top, bottom]: [u32; 4]) -> [u32; 4] {
+    let length = |length: DevicePixels, insets: u32| {
+        u32::try_from(length.0).unwrap_or(0).saturating_sub(insets)
+    };
+    [
+        left,
+        top,
+        length(size.width, left + right),
+        length(size.height, top + bottom),
+    ]
 }
 
 fn resize_edge_to_moveresize(edge: ResizeEdge) -> u32 {
@@ -331,6 +345,8 @@ pub(crate) struct X11WindowState {
     edge_constraints: Option<EdgeConstraints>,
     pub(super) handle: AnyWindowHandle,
     last_insets: [u32; 4],
+    /// The part of the window that the compositor is asked to blur the background of.
+    blur_region: Option<[u32; 4]>,
     accesskit_adapter: Option<accesskit_unix::Adapter>,
 }
 
@@ -884,6 +900,7 @@ impl X11WindowState {
                 supports_net_moveresize_window,
                 decorations: WindowDecorations::Server,
                 last_insets: [0, 0, 0, 0],
+                blur_region: None,
                 edge_constraints: None,
                 accesskit_adapter: None,
                 counter_id: sync_request_counter,
@@ -1287,6 +1304,38 @@ impl X11WindowStatePtr {
         bounds.map(|b| b.scale(scale_factor))
     }
 
+    /// Asks the compositor to blur what is behind the window, except behind the shadow that the
+    /// window draws around itself. KWin introduced this property, and other compositors, like
+    /// picom, follow it or blur transparent windows by their own rules.
+    fn update_blur_region(&self, state: &mut X11WindowState) {
+        let region =
+            (state.background_appearance == WindowBackgroundAppearance::Blurred).then(|| {
+                let size = state.bounds.size.to_device_pixels(state.scale_factor);
+                blur_region(size, state.last_insets)
+            });
+        if state.blur_region == region {
+            return;
+        }
+        state.blur_region = region;
+
+        let property = state.atoms._KDE_NET_WM_BLUR_BEHIND_REGION;
+        let result = match region {
+            Some(region) => self.xcb.change_property32(
+                xproto::PropMode::REPLACE,
+                self.x_window,
+                property,
+                xproto::AtomEnum::CARDINAL,
+                &region,
+            ),
+            None => self.xcb.delete_property(self.x_window, property),
+        };
+        check_reply(
+            || "X11 updating _KDE_NET_WM_BLUR_BEHIND_REGION failed.",
+            result,
+        )
+        .log_err();
+    }
+
     pub(crate) fn set_bounds(&self, bounds: Bounds<i32>, is_synthetic: bool) -> anyhow::Result<()> {
         let (did_move, is_resize, content_size, scale_factor) = {
             let mut state = self.state.borrow_mut();
@@ -1320,6 +1369,7 @@ impl X11WindowStatePtr {
                 }
             }
             state.bounds.size = bounds.size;
+            self.update_blur_region(&mut state);
 
             let did_move = state.bounds.origin != previous_origin;
 
@@ -1752,6 +1802,7 @@ impl PlatformWindow for X11Window {
         let mut state = self.0.state.borrow_mut();
         state.background_appearance = background_appearance;
         state.update_transparency();
+        self.0.update_blur_region(&mut state);
     }
 
     fn background_appearance(&self) -> WindowBackgroundAppearance {
@@ -2096,6 +2147,7 @@ impl PlatformWindow for X11Window {
                 ),
             )
             .log_err();
+            self.0.update_blur_region(&mut state);
         }
     }
 
@@ -2254,6 +2306,14 @@ impl accesskit::DeactivationHandler for TrivialDeactivationHandler {
 mod tests {
     use super::*;
     use gpui::size;
+
+    #[test]
+    fn blur_region_excludes_insets() {
+        let window = size(DevicePixels(400), DevicePixels(300));
+        assert_eq!(blur_region(window, [0; 4]), [0, 0, 400, 300]);
+        assert_eq!(blur_region(window, [10, 20, 30, 40]), [10, 30, 370, 230]);
+        assert_eq!(blur_region(window, [300; 4]), [300, 300, 0, 0]);
+    }
 
     #[test]
     fn min_size_hint_is_in_device_pixels() {

@@ -21,6 +21,10 @@ use image::RgbaImage;
 /// precision of the path's coordinates, so both change slightly when a scene moves.
 const TRANSLATION_TOLERANCE: u8 = 2;
 
+/// The same for scenes with glass, which is blurred at reduced resolutions. Their pixels cover
+/// other parts of the scene once it moves, which shows a little at hard edges.
+const GLASS_TRANSLATION_TOLERANCE: u8 = 8;
+
 const VARIANT: Variant = Variant {
     scale: ScaleFactor(1.5),
     backdrop: Backdrop::Light,
@@ -65,6 +69,11 @@ fn translating_a_scene_translates_its_pixels() -> Result<()> {
         };
         let device_offset = (4. * scale.0) as u32;
         for scene in catalog() {
+            let tolerance = if scene.name.to_string().starts_with("glass_") {
+                GLASS_TRANSLATION_TOLERANCE
+            } else {
+                TRANSLATION_TOLERANCE
+            };
             let placed = renderer.render(&scene, variant)?;
             let translated = renderer.render_with(
                 &scene,
@@ -89,7 +98,7 @@ fn translating_a_scene_translates_its_pixels() -> Result<()> {
                     "translated",
                     &placed.image,
                     &translated,
-                    TRANSLATION_TOLERANCE,
+                    tolerance,
                 ));
             }
         }
