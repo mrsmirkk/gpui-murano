@@ -111,17 +111,16 @@ fn main() {
             window_bounds: Some(WindowBounds::Windowed(bounds)),
             ..Default::default()
         };
-        let window = cx
-            .open_window(options, |_, cx| {
-                cx.new(|_| Page {
-                    is_animated: false,
-                    has_glass,
-                    frames: 0,
-                })
+        let opening = cx.open_window(options, move |_, cx| {
+            cx.new(|_| Page {
+                is_animated: false,
+                has_glass,
+                frames: 0,
             })
-            .expect("opening a window");
+        });
         cx.activate(true);
         cx.spawn(async move |cx| {
+            let window = opening.await.expect("opening a window");
             // The first frames, caches and the display settle.
             let phases = [("still", false, 3), ("animated", true, 4), ("end", true, 6)];
             cx.background_executor().timer(Duration::from_secs(3)).await;
