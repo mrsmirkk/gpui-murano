@@ -8,9 +8,12 @@ for (const backend of ["webgpu", "webgl2"]) {
         args: [
             "--enable-unsafe-swiftshader",
             "--use-angle=swiftshader",
+            "--use-vulkan=swiftshader",
             "--enable-unsafe-webgpu",
             "--use-webgpu-adapter=swiftshader",
             "--enable-features=Vulkan",
+            // Headless Chromium has no surface to show WebGPU on, so it copies instead.
+            "--disable-vulkan-surface",
         ],
     });
     const page = await browser.newPage({ viewport: { width: 900, height: 640 } });
@@ -18,7 +21,9 @@ for (const backend of ["webgpu", "webgl2"]) {
     const errors = [];
     page.on("console", (message) => {
         const text = message.text();
-        if (message.type() === "error") errors.push(text);
+        // GPUI logs this when the page closes.
+        const closing = text.includes("reason=Destroyed");
+        if (message.type() === "error" && !closing) errors.push(text);
         if (!text.startsWith("[DEBUG]")) log.push(`${message.type()}: ${text}`);
     });
     page.on("pageerror", (error) => errors.push(String(error)));

@@ -9,6 +9,7 @@ using System.Runtime.InteropServices;
 public static class Native {
     [StructLayout(LayoutKind.Sequential)] public struct Rect { public int Left, Top, Right, Bottom; }
     [StructLayout(LayoutKind.Sequential)] public struct Point { public int X, Y; }
+    [DllImport("user32.dll", CharSet = CharSet.Unicode)] public static extern IntPtr FindWindow(IntPtr windowClass, string title);
     [DllImport("user32.dll")] public static extern bool SetProcessDPIAware();
     [DllImport("user32.dll")] public static extern bool GetClientRect(IntPtr window, out Rect rect);
     [DllImport("user32.dll")] public static extern bool ClientToScreen(IntPtr window, ref Point point);
@@ -19,9 +20,13 @@ public static class Native {
 [void][Native]::SetProcessDPIAware()
 $app = Start-Process -FilePath 'target/debug/examples/glass.exe' -PassThru -RedirectStandardError "$Out/example.log"
 try {
-    for ($i = 0; $i -lt 120 -and $app.MainWindowHandle -eq 0; $i++) { Start-Sleep -Milliseconds 250; $app.Refresh() }
-    $window = $app.MainWindowHandle
-    if ($window -eq 0) { throw 'The example opened no window.' }
+    # The process also has a console, which `MainWindowHandle` may name.
+    $window = [IntPtr]::Zero
+    for ($i = 0; $i -lt 120 -and $window -eq [IntPtr]::Zero; $i++) {
+        Start-Sleep -Milliseconds 250
+        $window = [Native]::FindWindow([IntPtr]::Zero, 'Glass')
+    }
+    if ($window -eq [IntPtr]::Zero) { throw 'The example opened no window.' }
     [void][Native]::SetWindowPos($window, [IntPtr](-1), 20, 20, 0, 0, 0x11)
     Start-Sleep -Seconds 4
     function Save-Window([string]$name) {

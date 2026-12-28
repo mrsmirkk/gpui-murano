@@ -4,8 +4,8 @@
 set -euo pipefail
 
 manager=$1
-out=$2
-mkdir -p "$out"
+mkdir -p "$2"
+out="$(cd "$2" && pwd)"
 export DISPLAY=:97 LIBGL_ALWAYS_SOFTWARE=1 XDG_SESSION_TYPE=x11
 unset WAYLAND_DISPLAY
 XDG_RUNTIME_DIR="$(mktemp -d)"
@@ -21,7 +21,7 @@ case "$manager" in
         picom --backend xrender --config /dev/null &
         ;;
     kwin)
-        kwin_x11 --replace > "$out/kwin.log" 2>&1 &
+        KWIN_COMPOSE=O2 dbus-run-session kwin_x11 --replace > "$out/kwin.log" 2>&1 &
         ;;
 esac
 sleep 5
@@ -31,7 +31,7 @@ convert -size 160x112 pattern:checkerboard -scale 800% "$out/behind.png"
 feh --title behind --geometry 1280x900+0+0 "$out/behind.png" &
 sleep 2
 
-RUST_LOG=info ./target/debug/examples/glass > "$out/example.log" 2>&1 &
+./target/debug/examples/glass > "$out/example.log" 2>&1 &
 app=$!
 window=$(timeout 60 xdotool search --sync --onlyvisible --name '^Glass$' | head -1)
 xdotool windowactivate --sync "$window" || true
@@ -68,3 +68,7 @@ if property | grep -q '='; then
     exit 1
 fi
 kill -0 "$app"
+if cmp -s "$out/opaque.png" "$out/transparent.png"; then
+    echo 'The window did not become transparent.' >&2
+    exit 1
+fi

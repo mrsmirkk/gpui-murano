@@ -3,9 +3,9 @@
 # Usage: macos.sh OUTPUT_DIRECTORY
 set -euo pipefail
 
-out=$1
-mkdir -p "$out"
-RUST_LOG=info ./target/debug/examples/glass > "$out/example.log" 2>&1 &
+mkdir -p "$1"
+out="$(cd "$1" && pwd)"
+./target/debug/examples/glass > "$out/example.log" 2>&1 &
 app=$!
 trap 'kill "$app" 2>/dev/null || true' EXIT
 sleep 10

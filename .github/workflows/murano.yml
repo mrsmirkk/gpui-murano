@@ -117,9 +117,10 @@ jobs:
       fail-fast: false
       matrix:
         include:
-          - { name: x11-picom, os: ubuntu-22.04, script: linux-x11.sh openbox, packages: xvfb openbox picom feh xdotool x11-utils imagemagick }
-          - { name: x11-kwin, os: ubuntu-22.04, script: linux-x11.sh kwin, packages: xvfb kwin-x11 feh xdotool x11-utils imagemagick }
-          - { name: wayland, os: ubuntu-22.04, script: linux-wayland.sh, packages: sway grim jq imagemagick }
+          # Mesa on Ubuntu 22.04 shows nothing in Xvfb, even without glass.
+          - { name: x11-picom, os: ubuntu-24.04, script: linux-x11.sh openbox, packages: xvfb openbox picom feh xdotool x11-utils imagemagick }
+          - { name: x11-kwin, os: ubuntu-24.04, script: linux-x11.sh kwin, packages: xvfb kwin-x11 dbus feh xdotool x11-utils imagemagick }
+          - { name: wayland, os: ubuntu-24.04, script: linux-wayland.sh, packages: xvfb xdotool sway grim jq imagemagick }
           - { name: macos-15, os: macos-15, script: macos.sh }
           - { name: macos-26, os: macos-26, script: macos.sh }
           - { name: windows-2022, os: windows-2022 }
